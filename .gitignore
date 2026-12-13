@@ -2,5 +2,14 @@
 # 이 .gitignore 파일은 Microsoft(R) Visual Studio에서 자동으로 만들어졌습니다.
 ################################################################################
 
-/.vs
-/.매크로
+/.vs/
+/매크로/
+
+# Ignore root-level Git-related files, keeping repository configuration.
+/.git*
+!/.gitignore
+!/.gitattributes
+!/.github/
+
+__pycache__/
+*.py[cod]
