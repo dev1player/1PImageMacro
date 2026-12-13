@@ -1,0 +1,481 @@
+{
+  "version": 1,
+  "name": "투기장",
+  "adb_endpoint": "127.0.0.1:16416",
+  "player_type": "auto",
+  "scan_delay_ms": 250,
+  "sequence": [
+    {
+      "id": "94941d52564b4c63ab5e874aadd54b0e",
+      "name": "토너먼트진입",
+      "item_type": "image",
+      "image_path": "토너먼트진입.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        933,
+        604,
+        115,
+        29
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "도전",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_next_step",
+      "target_item": "",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "66258abdbb14485692f22c64de847bc0",
+      "name": "도전",
+      "item_type": "image",
+      "image_path": "도전.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        744,
+        623,
+        70,
+        33
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "예 확인",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_next_step",
+      "target_item": "",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "af1542612ec3429fb6ba524dd6accec0",
+      "name": "예 확인",
+      "item_type": "image",
+      "image_path": "예 확인.png",
+      "enabled": true,
+      "threshold": 0.85,
+      "roi": [
+        784,
+        591,
+        27,
+        25
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "대화",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_next_step",
+      "target_item": "",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "213065d6155b4d8ebae64a6ec8828dd3",
+      "name": "대화",
+      "item_type": "image",
+      "image_path": "대화.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        678,
+        226,
+        34,
+        61
+      ],
+      "actions": [
+        {
+          "type": "click_xy",
+          "params": {
+            "x": 630,
+            "y": 333
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 500
+          }
+        },
+        {
+          "type": "hold",
+          "params": {
+            "duration_ms": 500,
+            "x": 717,
+            "y": 478
+          }
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "확인2",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_next_step",
+      "target_item": "",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "7b03976d0465492c9a17679d682788c3",
+      "name": "확인2",
+      "item_type": "image",
+      "image_path": "확인2.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        613,
+        464,
+        59,
+        39
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "승리보상",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_next_step",
+      "target_item": "",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "46a2a28524e143589646f4e56b438974",
+      "name": "승리보상",
+      "item_type": "image",
+      "image_path": "확인3.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        612,
+        441,
+        62,
+        34
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "토너먼트진입",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "토너먼트진입",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    }
+  ],
+  "always": [
+    {
+      "id": "b975c55a1def4932aafb3babdce57907",
+      "name": "오토",
+      "item_type": "image",
+      "image_path": "오토.png",
+      "enabled": true,
+      "threshold": 0.95,
+      "roi": [
+        427,
+        623,
+        96,
+        45
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 500
+          }
+        },
+        {
+          "type": "click_xy",
+          "params": {
+            "x": 1070,
+            "y": 647
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "none",
+      "target_item": "",
+      "failure_after_run": "none",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "648255aeb72d4dc39615d6d98505a135",
+      "name": "스킵2",
+      "item_type": "image",
+      "image_path": "스킵2.png",
+      "enabled": true,
+      "threshold": 0.85,
+      "roi": [
+        891,
+        354,
+        86,
+        68
+      ],
+      "actions": [
+        {
+          "type": "hold",
+          "params": {
+            "duration_ms": 3000,
+            "x": 1055,
+            "y": 136
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "none",
+      "target_item": "",
+      "failure_after_run": "none",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "dbacf66966e74bfd9fcb1610b2186d94",
+      "name": "스킵",
+      "item_type": "image",
+      "image_path": "스킵.png",
+      "enabled": true,
+      "threshold": 0.85,
+      "roi": [
+        742,
+        304,
+        82,
+        67
+      ],
+      "actions": [
+        {
+          "type": "hold",
+          "params": {
+            "duration_ms": 3000,
+            "x": 1055,
+            "y": 136
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "none",
+      "target_item": "",
+      "failure_after_run": "none",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "ae684f08516d49a8be79932465fa4b83",
+      "name": "완료",
+      "item_type": "image",
+      "image_path": "완료.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        631,
+        306,
+        16,
+        36
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "none",
+      "target_item": "",
+      "failure_after_run": "none",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    }
+  ],
+  "sequence_layout": [
+    {
+      "type": "item",
+      "id": "94941d52564b4c63ab5e874aadd54b0e"
+    },
+    {
+      "type": "item",
+      "id": "66258abdbb14485692f22c64de847bc0"
+    },
+    {
+      "type": "item",
+      "id": "af1542612ec3429fb6ba524dd6accec0"
+    },
+    {
+      "type": "item",
+      "id": "213065d6155b4d8ebae64a6ec8828dd3"
+    },
+    {
+      "type": "item",
+      "id": "7b03976d0465492c9a17679d682788c3"
+    },
+    {
+      "type": "item",
+      "id": "46a2a28524e143589646f4e56b438974"
+    }
+  ],
+  "always_layout": [
+    {
+      "type": "item",
+      "id": "b975c55a1def4932aafb3babdce57907"
+    },
+    {
+      "type": "item",
+      "id": "648255aeb72d4dc39615d6d98505a135"
+    },
+    {
+      "type": "item",
+      "id": "dbacf66966e74bfd9fcb1610b2186d94"
+    },
+    {
+      "type": "item",
+      "id": "ae684f08516d49a8be79932465fa4b83"
+    }
+  ]
+}

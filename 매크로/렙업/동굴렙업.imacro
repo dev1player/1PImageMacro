@@ -1,0 +1,203 @@
+{
+  "version": 1,
+  "name": "동굴렙업",
+  "adb_endpoint": "127.0.0.1:16416",
+  "player_type": "auto",
+  "scan_delay_ms": 250,
+  "sequence": [
+    {
+      "id": "24f36c3d0b634ff58daddf6ed4748dfd",
+      "name": "1",
+      "item_type": "image",
+      "image_path": "img_20261113_165136.png",
+      "enabled": true,
+      "threshold": 0.85,
+      "roi": [
+        1061,
+        114,
+        48,
+        44
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "2",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "2",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "890fbf289e7d43a3ae3c0ffaf4424a73",
+      "name": "2",
+      "item_type": "image",
+      "image_path": "img_20261113_165158.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        645,
+        461,
+        74,
+        54
+      ],
+      "actions": [
+        {
+          "type": "click_xy",
+          "params": {
+            "x": 420,
+            "y": 486
+          }
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "3",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "3",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "eaa0b8cecafe474a8636c9b5fc5fd430",
+      "name": "3",
+      "item_type": "image",
+      "image_path": "img_20261113_165255.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        1056,
+        115,
+        46,
+        43
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "4",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "4",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "98cf761398da4932beebade5daee7aef",
+      "name": "4",
+      "item_type": "image",
+      "image_path": "img_20261113_165305.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        388,
+        455,
+        60,
+        59
+      ],
+      "actions": [
+        {
+          "type": "click_xy",
+          "params": {
+            "x": 688,
+            "y": 485
+          }
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "1",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "1",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    }
+  ],
+  "always": [],
+  "sequence_layout": [
+    {
+      "type": "item",
+      "id": "24f36c3d0b634ff58daddf6ed4748dfd"
+    },
+    {
+      "type": "item",
+      "id": "890fbf289e7d43a3ae3c0ffaf4424a73"
+    },
+    {
+      "type": "item",
+      "id": "eaa0b8cecafe474a8636c9b5fc5fd430"
+    },
+    {
+      "type": "item",
+      "id": "98cf761398da4932beebade5daee7aef"
+    }
+  ],
+  "always_layout": []
+}

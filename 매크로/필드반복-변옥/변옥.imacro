@@ -1,0 +1,137 @@
+{
+  "version": 1,
+  "name": "변옥",
+  "adb_endpoint": "127.0.0.1:16416",
+  "player_type": "auto",
+  "scan_delay_ms": 250,
+  "sequence": [
+    {
+      "id": "4ed0c92b436744fa87987a09745290bc",
+      "name": "메뉴뜨면 복사본",
+      "item_type": "image",
+      "image_path": "메뉴뜨면.png",
+      "enabled": true,
+      "threshold": 0.85,
+      "roi": [
+        52,
+        606,
+        64,
+        39
+      ],
+      "actions": [
+        {
+          "type": "click_xy",
+          "params": {
+            "x": 1093,
+            "y": 106
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 1000
+          }
+        },
+        {
+          "type": "click_xy",
+          "params": {
+            "x": 406,
+            "y": 408
+          }
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "메뉴뜨면",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "메뉴뜨면",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "626ca144d7844da6b41c99a59069cbe6",
+      "name": "메뉴뜨면",
+      "item_type": "image",
+      "image_path": "메뉴뜨면.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        52,
+        606,
+        64,
+        39
+      ],
+      "actions": [
+        {
+          "type": "click_xy",
+          "params": {
+            "x": 1093,
+            "y": 106
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 1000
+          }
+        },
+        {
+          "type": "click_xy",
+          "params": {
+            "x": 555,
+            "y": 549
+          }
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "메뉴뜨면 복사본",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "메뉴뜨면 복사본",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    }
+  ],
+  "always": [],
+  "sequence_layout": [
+    {
+      "type": "item",
+      "id": "4ed0c92b436744fa87987a09745290bc"
+    },
+    {
+      "type": "item",
+      "id": "626ca144d7844da6b41c99a59069cbe6"
+    }
+  ],
+  "always_layout": []
+}

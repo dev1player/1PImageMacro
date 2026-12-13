@@ -1,0 +1,283 @@
+{
+  "version": 1,
+  "name": "반복전투",
+  "adb_endpoint": "127.0.0.1:16416",
+  "player_type": "auto",
+  "scan_delay_ms": 250,
+  "sequence": [
+    {
+      "id": "95e1568114364fbc98435b49e16d5bd4",
+      "name": "읽기",
+      "item_type": "image",
+      "image_path": "읽기.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        1071,
+        488,
+        50,
+        32
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "예",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "예",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "abc03219876341bfb96923243a77b8ff",
+      "name": "예",
+      "item_type": "image",
+      "image_path": "예.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        783,
+        598,
+        38,
+        30
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "ok",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "ok",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "563d39a5f23d4635b77ee8d351744022",
+      "name": "ok",
+      "item_type": "image",
+      "image_path": "ok.png",
+      "enabled": true,
+      "threshold": 0.85,
+      "roi": [
+        626,
+        539,
+        58,
+        31
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "닫기",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "닫기",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "484fd6bd71da45fb9015e5f442a33403",
+      "name": "닫기",
+      "item_type": "image",
+      "image_path": "닫기.png",
+      "enabled": false,
+      "threshold": 0.85,
+      "roi": [
+        615,
+        404,
+        51,
+        27
+      ],
+      "actions": [
+        {
+          "type": "click_center",
+          "params": {}
+        },
+        {
+          "type": "enable_target",
+          "params": {
+            "list_kind": "sequence",
+            "target_name": "읽기",
+            "target_type": "item"
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "disable_target_image",
+      "target_item": "읽기",
+      "failure_after_run": "next_step",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    }
+  ],
+  "always": [
+    {
+      "id": "4347d16cd00b47fcab3c009bd18016b0",
+      "name": "스킵",
+      "item_type": "image",
+      "image_path": "스킵.png",
+      "enabled": true,
+      "threshold": 0.85,
+      "roi": [
+        899,
+        344,
+        73,
+        60
+      ],
+      "actions": [
+        {
+          "type": "hold",
+          "params": {
+            "duration_ms": 3000,
+            "x": 795,
+            "y": 505
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "none",
+      "target_item": "",
+      "failure_after_run": "none",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    },
+    {
+      "id": "92ec569c53cd400ba410cf7ce90e860b",
+      "name": "스킵2",
+      "item_type": "image",
+      "image_path": "스킵2.png",
+      "enabled": true,
+      "threshold": 0.85,
+      "roi": [
+        973,
+        57,
+        16,
+        19
+      ],
+      "actions": [
+        {
+          "type": "hold",
+          "params": {
+            "duration_ms": 3000,
+            "x": 795,
+            "y": 505
+          }
+        },
+        {
+          "type": "wait",
+          "params": {
+            "duration_ms": 200
+          }
+        }
+      ],
+      "after_run": "none",
+      "target_item": "",
+      "failure_after_run": "none",
+      "failure_target_item": "",
+      "retry_interval_ms": 1000,
+      "max_retries": -1,
+      "folder": "",
+      "folder_enabled": true
+    }
+  ],
+  "sequence_layout": [
+    {
+      "type": "item",
+      "id": "95e1568114364fbc98435b49e16d5bd4"
+    },
+    {
+      "type": "item",
+      "id": "abc03219876341bfb96923243a77b8ff"
+    },
+    {
+      "type": "item",
+      "id": "563d39a5f23d4635b77ee8d351744022"
+    },
+    {
+      "type": "item",
+      "id": "484fd6bd71da45fb9015e5f442a33403"
+    }
+  ],
+  "always_layout": [
+    {
+      "type": "item",
+      "id": "4347d16cd00b47fcab3c009bd18016b0"
+    },
+    {
+      "type": "item",
+      "id": "92ec569c53cd400ba410cf7ce90e860b"
+    }
+  ]
+}
