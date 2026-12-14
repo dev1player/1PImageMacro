@@ -372,7 +372,7 @@
           <item>
            <widget class="QPushButton" name="seqAddEmptyButton">
             <property name="text">
-             <string>+새 작업</string>
+             <string>+ 빈 작업</string>
             </property>
             <property name="minimumSize">
              <size>
@@ -523,7 +523,7 @@
           <item>
            <widget class="QPushButton" name="alwaysAddEmptyButton">
             <property name="text">
-             <string>+새 작업</string>
+             <string>+ 빈 작업</string>
             </property>
             <property name="minimumSize">
              <size>

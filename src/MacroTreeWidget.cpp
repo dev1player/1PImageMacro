@@ -150,7 +150,7 @@ bool MacroTreeWidget::isNameAvailable(const QString& nameIn, QTreeWidgetItem* ex
 
 QString MacroTreeWidget::uniqueMacroName(const QString& baseIn, QTreeWidgetItem* exclude) const {
     QString base = baseIn.trimmed();
-    if (base.isEmpty()) base = KR("새 작업");
+    if (base.isEmpty()) base = KR("빈 작업");
     if (isNameAvailable(base, exclude)) return base;
     int idx = 2;
     while (!isNameAvailable(QStringLiteral("%1_%2").arg(base).arg(idx), exclude)) ++idx;
@@ -590,7 +590,7 @@ void MacroTreeWidget::onItemChanged(QTreeWidgetItem* item, int column) {
     MacroItem m = itemMacro(item);
     const QString oldName = m.name.trimmed();
     QString requested = item->text(NAME_COL).trimmed();
-    if (requested.isEmpty()) requested = oldName.isEmpty() ? KR("새 작업") : oldName;
+    if (requested.isEmpty()) requested = oldName.isEmpty() ? KR("빈 작업") : oldName;
     const QString newName = uniqueMacroName(requested, item);
     const bool enabledNow = readItemEnabled(item);
     QTreeWidgetItem* parent = item->parent();

@@ -124,7 +124,7 @@ MacroItem MacroItem::fromJson(const QJsonObject& d) {
     MacroItem m;
     const QString id = d.value(QStringLiteral("id")).toString();
     m.id = id.isEmpty() ? newId() : id;
-    m.name = d.value(QStringLiteral("name")).toString(QStringLiteral("새 작업"));
+    m.name = d.value(QStringLiteral("name")).toString(QStringLiteral("빈 작업"));
     m.itemType = d.value(QStringLiteral("item_type")).toString(QStringLiteral("image"));
     m.imagePath = d.value(QStringLiteral("image_path")).toString();
     m.enabled = d.value(QStringLiteral("enabled")).toBool(true);

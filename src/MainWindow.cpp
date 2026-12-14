@@ -359,7 +359,7 @@ void MainWindow::normalizeAllNames() {
                 for (int j = 0; j < top->childCount(); ++j) visual << top->child(j);
             for (QTreeWidgetItem* item : visual) {
                 QString base = item->text(MacroTreeWidget::NAME_COL).trimmed();
-                if (base.isEmpty()) base = MacroTreeWidget::isFolder(item) ? KR("폴더") : KR("새 작업");
+                if (base.isEmpty()) base = MacroTreeWidget::isFolder(item) ? KR("폴더") : KR("빈 작업");
                 QString candidate = base;
                 int n = 2;
                 while (used.contains(candidate.toLower())) candidate = QStringLiteral("%1_%2").arg(base).arg(n++);
@@ -848,7 +848,7 @@ void MainWindow::captureIntoList(MacroTreeWidget* target) {
 void MainWindow::addEmpty(MacroTreeWidget* target) {
     if (!ensureProjectFolder()) return;
     MacroItem macro;
-    macro.name = KR("새 작업");
+    macro.name = KR("빈 작업");
     macro.itemType = QStringLiteral("empty");
     macro.actions = {MacroAction(QStringLiteral("wait"), QJsonObject{{QStringLiteral("duration_ms"), 500}})};
     macro.afterRun = target == sequenceList_ ? QStringLiteral("next_step") : QStringLiteral("none");
@@ -857,7 +857,7 @@ void MainWindow::addEmpty(MacroTreeWidget* target) {
     target->setCurrentItem(item);
     markDirty();
     saveProject(true);
-    statusBar()->showMessage(KR("새 작업 추가됨 — 이미지 확인 없이 500ms 대기 후 다음 액션/단계로 진행합니다."), 4000);
+    statusBar()->showMessage(KR("빈 작업 추가됨 — 이미지 확인 없이 500ms 대기 후 다음 액션/단계로 진행합니다."), 4000);
 }
 
 void MainWindow::addFolder(MacroTreeWidget* target) {
@@ -1097,6 +1097,7 @@ QString MainWindow::actionSummary(const MacroAction& action) const {
     const QJsonObject& p = action.params;
     auto n = [&](const char* key, int def) { return p.value(QLatin1String(key)).toInt(def); };
     const QString& t = action.type;
+    if (t == QLatin1String("stop_macro")) return KR("현재 실행 전체 종료");
     if (t == QLatin1String("click_center")) return KR("감지 이미지 중심");
     if (t == QLatin1String("click_xy")) return QStringLiteral("(%1, %2)").arg(n("x", 0)).arg(n("y", 0));
     if (t == QLatin1String("hold")) return QStringLiteral("(%1, %2) / %3ms").arg(n("x", 0)).arg(n("y", 0)).arg(n("duration_ms", 1000));

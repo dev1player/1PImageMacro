@@ -11,7 +11,7 @@ const QList<QPair<QString, QString>>& actionKinds() {
         {QStringLiteral("hold"), KR("홀드")},                      {QStringLiteral("swipe"), KR("스와이프 / 드래그")},
         {QStringLiteral("wait"), KR("대기")},                      {QStringLiteral("keyevent"), KR("키 입력")},
         {QStringLiteral("text"), KR("텍스트 입력")},               {QStringLiteral("enable_target"), KR("활성화")},
-        {QStringLiteral("disable_target"), KR("비활성화")},
+        {QStringLiteral("disable_target"), KR("비활성화")},         {QStringLiteral("stop_macro"), KR("매크로 종료")},
     };
     return kinds;
 }

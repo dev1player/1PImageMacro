@@ -280,7 +280,10 @@ void MacroEngineThread::executeAction(const MacroAction& action, const std::opti
     const QJsonObject& p = action.params;
     auto num = [&](const char* key, int def) { return p.value(QLatin1String(key)).toInt(def); };
 
-    if (kind == QLatin1String("click_center")) {
+    if (kind == QLatin1String("stop_macro")) {
+        emit log(KR("[ACTION] 매크로 종료 액션 실행"));
+        stopRequested_ = true;
+    } else if (kind == QLatin1String("click_center")) {
         if (!center.has_value()) {
             emit log(KR("[ACTION] 이미지 중심 좌표가 없어 클릭을 건너뜁니다."));
             return;
@@ -388,7 +391,7 @@ bool MacroEngineThread::executeItem(const QString& listName, const MacroItem& it
                               : listName == QLatin1String("always") ? QStringLiteral("CYCLE")
                                                                     : listName.toUpper();
     if (item.itemType == QLatin1String("empty"))
-        emit log(QLatin1Char('[') + listLabel + KR("] 새 작업 실행: ") + item.name);
+        emit log(QLatin1Char('[') + listLabel + KR("] 빈 작업 실행: ") + item.name);
     else
         emit log(QLatin1Char('[') + listLabel + QStringLiteral("] ") + item.name + KR(" 발견 / 유사도 ") +
                  QString::number(similarity, 'f', 3));
@@ -427,6 +430,7 @@ void MacroEngineThread::run() {
                     }
                 }
             }
+            if (stopRequested_) break;
             if (handledAlways) {
                 sleepInterruptible(scanDelayMs_);
                 continue;
