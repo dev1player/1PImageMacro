@@ -45,7 +45,7 @@ MatchResult MacroEngineThread::matchTemplateFor(const cv::Mat& screen, const Mac
         r.similarity = 1.0;
         return r;
     }
-    if (item.imagePath.isEmpty() || !QFileInfo::exists(item.imagePath)) return r;
+    if (screen.empty() || item.imagePath.isEmpty() || !QFileInfo::exists(item.imagePath)) return r;
 
     cv::Mat tpl;
     auto it = templateCache_.find(item.imagePath);
@@ -82,7 +82,13 @@ MatchResult MacroEngineThread::matchTemplateFor(const cv::Mat& screen, const Mac
     return r;
 }
 
-// ---------------------------------------------------------------- 단일 활성 리스트 이동 로직
+// ---------------------------------------------------------------- 단일 활성 / 전체 순환 이동 로직
+bool MacroEngineThread::hasActiveAlways() const {
+    for (const MacroItem& item : always_)
+        if (item.enabled && item.folderEnabled) return true;
+    return false;
+}
+
 int MacroEngineThread::nextEnabledSequenceIndex() const {
     if (sequence_.isEmpty() || sequenceHalted_) return -1;
     if (seqIndex_ < 0 || seqIndex_ >= sequence_.size()) return -1;
@@ -93,12 +99,10 @@ int MacroEngineThread::nextEnabledSequenceIndex() const {
     return -1;
 }
 
-int MacroEngineThread::nearestEnabledBelow(int currentIdx, bool imageOnly) const {
+int MacroEngineThread::nearestEnabledBelow(int currentIdx) const {
     for (int idx = currentIdx + 1; idx < sequence_.size(); ++idx) {
         const MacroItem& item = sequence_[idx];
-        if (!item.enabled || !item.folderEnabled) continue;
-        if (imageOnly && item.itemType != QLatin1String("image")) continue;
-        return idx;
+        if (item.enabled && item.folderEnabled) return idx;
     }
     return -1;
 }
@@ -108,14 +112,9 @@ int MacroEngineThread::resolveSequenceTarget(const QString& target) const {
     if (key.isEmpty()) return -1;
     for (int idx = 0; idx < sequence_.size(); ++idx) {
         const MacroItem& item = sequence_[idx];
-        if (item.itemType == QLatin1String("image") && sameKey(item.name, key)) return idx;
+        if (sameKey(item.name, key)) return idx;
     }
     return -1;
-}
-
-void MacroEngineThread::setSequenceItemEnabled(MacroItem& item, bool enabled) {
-    item.enabled = enabled;
-    emit targetEnabledChanged(QStringLiteral("sequence"), QStringLiteral("item"), item.name, enabled);
 }
 
 void MacroEngineThread::setTargetsEnabledByNames(const QStringList& targetNames, bool enabled) {
@@ -156,23 +155,21 @@ void MacroEngineThread::setTargetsEnabledByNames(const QStringList& targetNames,
 }
 
 void MacroEngineThread::applyAlwaysAfterRun(const MacroItem& item) {
-    const QString mode = item.afterRun.trimmed().isEmpty() ? QStringLiteral("none") : item.afterRun.trimmed();
+    const QString mode = item.afterRun.trimmed();
     if (mode == QLatin1String("enable_target_image") || mode == QLatin1String("disable_target_image"))
         setTargetsEnabledByNames(item.targetItemsList(), mode == QLatin1String("enable_target_image"));
 }
 
-void MacroEngineThread::moveToNext(int idx, bool imageOnly) {
-    const int nextIdx = nearestEnabledBelow(idx, imageOnly);
+void MacroEngineThread::moveToNext(int idx) {
+    const int nextIdx = nearestEnabledBelow(idx);
     if (nextIdx < 0) {
         sequenceHalted_ = true;
-        const QString label = imageOnly ? KR("다음 활성 이미지") : KR("다음 활성 단계");
-        emit log(QStringLiteral("[SINGLE] ") + label + KR(" 없음: ") + sequence_[idx].name);
+        emit log(KR("[SINGLE] 다음 활성 단계 없음: ") + sequence_[idx].name);
         return;
     }
     seqIndex_ = nextIdx;
     sequenceHalted_ = false;
-    const QString label = imageOnly ? KR("다음 이미지") : KR("다음 단계");
-    emit log(QStringLiteral("[SINGLE] ") + label + KR("로 이동: ") + sequence_[nextIdx].name);
+    emit log(KR("[SINGLE] 다음 단계로 이동: ") + sequence_[nextIdx].name);
 }
 
 bool MacroEngineThread::moveToTargetImage(const QString& targetItem) {
@@ -194,42 +191,21 @@ bool MacroEngineThread::moveToTargetImage(const QString& targetItem) {
     return true;
 }
 
-void MacroEngineThread::applyProcessing(int idx, MacroItem& item, const QString& modeIn, const QString& targetItem,
-                                        const QString& label) {
-    const QString mode = modeIn.isEmpty() ? QStringLiteral("next_step") : modeIn;
-    if (mode == QLatin1String("none")) {
-        seqIndex_ = idx;
-        sequenceHalted_ = false;
-        emit log(QStringLiteral("[SINGLE] ") + label + KR(" 없음: ") + item.name);
-        return;
-    }
-    if (mode == QLatin1String("next_step") || mode == QLatin1String("next")) {
-        moveToNext(idx);
-        return;
-    }
-    if (mode == QLatin1String("disable_next_step") || mode == QLatin1String("disable_next")) {
-        setSequenceItemEnabled(item, false);
-        moveToNext(idx);
-        return;
-    }
-    if (mode == QLatin1String("target_image") || mode == QLatin1String("activate_target")) {
-        moveToTargetImage(targetItem);
-        return;
-    }
-    if (mode == QLatin1String("disable_target_image") || mode == QLatin1String("disable_next_image")) {
-        setSequenceItemEnabled(item, false);
+void MacroEngineThread::applyProcessing(int idx, const MacroItem& item, const QString& modeIn, const QString& targetItem) {
+    Q_UNUSED(item);
+    if (modeIn == QLatin1String("target_image")) {
         moveToTargetImage(targetItem);
         return;
     }
     moveToNext(idx);
 }
 
-void MacroEngineThread::applyAfterRun(int idx, MacroItem& item) {
-    applyProcessing(idx, item, item.afterRun, item.targetItem, KR("성공 후 처리"));
+void MacroEngineThread::applyAfterRun(int idx, const MacroItem& item) {
+    applyProcessing(idx, item, item.afterRun, item.targetItem);
 }
 
-void MacroEngineThread::applyFailureRun(int idx, MacroItem& item) {
-    applyProcessing(idx, item, item.failureAfterRun, item.failureTargetItem, KR("재시도 실패 후"));
+void MacroEngineThread::applyFailureRun(int idx, const MacroItem& item) {
+    applyProcessing(idx, item, item.failureAfterRun, item.failureTargetItem);
 }
 
 // ---------------------------------------------------------------- 재시도
@@ -252,7 +228,7 @@ bool MacroEngineThread::retryReady(const MacroItem& item) {
     return nowMs() >= retryDueAtMs_;
 }
 
-void MacroEngineThread::handleSequenceMiss(int idx, MacroItem& item, double similarity) {
+void MacroEngineThread::handleSequenceMiss(int idx, const MacroItem& item, double similarity) {
     prepareRetryState(item);
     ++retryFailureCount_;
     const int retriesUsed = qMax(0, retryFailureCount_ - 1);
@@ -270,8 +246,10 @@ void MacroEngineThread::handleSequenceMiss(int idx, MacroItem& item, double simi
     const int intervalMs = qMax(0, item.retryIntervalMs);
     retryDueAtMs_ = nowMs() + intervalMs;
     const QString limitText = maxRetries == -1 ? KR("계속 시도") : QString::number(maxRetries);
-    emit log(QStringLiteral("[SINGLE] ") + item.name + KR(" 인식 실패 / 유사도 ") + sim + QStringLiteral(" / ") +
-             QString::number(intervalMs) + KR("ms 후 재시도 ") + QString::number(retryNo) + QLatin1Char('/') + limitText);
+    if (maxRetries != -1 || retryNo == 1 || retryNo % 10 == 0) {
+        emit log(QStringLiteral("[SINGLE] ") + item.name + KR(" 인식 실패 / 유사도 ") + sim + QStringLiteral(" / ") +
+                 QString::number(intervalMs) + KR("ms 후 재시도 ") + QString::number(retryNo) + QLatin1Char('/') + limitText);
+    }
 }
 
 // ---------------------------------------------------------------- 액션 실행
@@ -408,24 +386,38 @@ void MacroEngineThread::run() {
     emit log(KR("[INFO] 매크로 실행 시작"));
     if (sequenceHalted_ && !sequence_.isEmpty()) emit log(KR("[INFO] 시작 단계가 단일 활성 리스트 범위를 벗어났습니다."));
     templateCache_.clear();
+    lastNotifiedStepId_.clear();
     try {
         while (!stopRequested_) {
             if (paused_) {
                 QThread::msleep(100);
                 continue;
             }
-            cv::Mat screen = backend_->screencap();
 
+            const int idx = nextEnabledSequenceIndex();
+            if (idx < 0 && !hasActiveAlways()) {
+                emit log(KR("[INFO] 더 이상 실행할 항목이 없어 매크로를 자동 정지합니다."));
+                break;
+            }
+
+            cv::Mat screen;
+            auto ensureScreen = [&]() -> const cv::Mat& {
+                if (screen.empty()) screen = backend_->screencap();
+                return screen;
+            };
+
+            // 1. 전체 순환 리스트: 단일 작업 재시도 대기와 무관하게 매 루프 검사
             bool handledAlways = false;
             for (int i = 0; i < always_.size(); ++i) {
                 if (stopRequested_) break;
                 MacroItem& item = always_[i];
                 if (!item.enabled || !item.folderEnabled) continue;
-                if (handledAlways) screen = backend_->screencap();
+                if (item.itemType != QLatin1String("empty")) ensureScreen();
                 const MatchResult m = matchTemplateFor(screen, item);
                 if (m.found) {
                     if (executeItem(QStringLiteral("always"), item, m.similarity, m.center)) {
                         handledAlways = true;
+                        screen.release();   // 액션 실행 후 화면이 바뀌었으므로 다음 순환 항목 검사 시 재캡처
                         applyAlwaysAfterRun(always_[i]);
                     }
                 }
@@ -436,18 +428,22 @@ void MacroEngineThread::run() {
                 continue;
             }
 
-            const int idx = nextEnabledSequenceIndex();
+            // 2. 단일 활성 리스트
             if (idx < 0) {
                 sleepInterruptible(scanDelayMs_);
                 continue;
             }
             seqIndex_ = idx;
             MacroItem& item = sequence_[idx];
-            emit currentStepChanged(item.id);
+            if (item.id != lastNotifiedStepId_) {
+                lastNotifiedStepId_ = item.id;
+                emit currentStepChanged(item.id);
+            }
             if (!retryReady(item)) {
                 sleepInterruptible(scanDelayMs_);
                 continue;
             }
+            if (item.itemType != QLatin1String("empty")) ensureScreen();
             const MatchResult m = matchTemplateFor(screen, item);
             if (m.found && executeItem(QStringLiteral("sequence"), item, m.similarity, m.center)) {
                 resetRetryState();

@@ -8,8 +8,10 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
+#include <QSize>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QTimer>
 #include <QToolButton>
 #include <optional>
 
@@ -52,14 +54,12 @@ private:
     // ----- 설정 / 장치 -----
     void loadAppSettings();
     void updateAdbStatus();
-    void showPlayerSettings();
-    void showAdbSettings();
+    void showPlayerAdbSettings();
     QString selectedPlayerKey() const;
     QStringList refreshDevices(bool silent = false);
     void connectDevice();
 
     // ----- 프로젝트 파일 -----
-    void updateProjectLabel() {}
     bool chooseProjectFile();
     bool ensureProjectFolder();
     void newMacro();
@@ -92,6 +92,8 @@ private:
     void loadProperties();
     void setPropertyEnabled(bool enabled, bool image = true, bool sequence = false);
     static QString formatDecimal(double value);
+    void scheduleSaveProperties();
+    void flushPendingPropertySave();
     void saveThresholdText();
     void saveRoiText();
     void saveProperties();
@@ -131,16 +133,18 @@ private:
     QSettings settings_;
     QPointer<MacroEngineThread> engine_;
     QString projectPath_, projectFolder_;
+    QSize projectResolution_;
     std::optional<MacroAction> copiedAction_;
     QString playerKey_ = QStringLiteral("auto");
     QString deviceEndpoint_;
     bool updatingProperties_ = false;
     bool synchronizingSelection_ = false;
     bool savingProperties_ = false;   // saveProperties 중에는 패널을 다시 로드하지 않는다
+    QTimer* propertySaveTimer_ = nullptr;
     LogWindow* logWindow_ = nullptr;
 
     QWidget* form_ = nullptr;
-    QPushButton *connectBtn_, *playerSettingsBtn_, *adbBtn_, *newBtn_, *saveBtn_, *loadBtn_, *logBtn_, *helpBtn_;
+    QPushButton *connectBtn_, *playerSettingsBtn_, *newBtn_, *saveBtn_, *loadBtn_, *logBtn_, *helpBtn_;
     QPushButton *startBtn_, *pauseBtn_, *stopBtn_, *captureBtn_;
     QLabel* startStepLabel_;
     QLineEdit* startStepEdit_;

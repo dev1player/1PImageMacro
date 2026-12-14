@@ -1,14 +1,14 @@
 #pragma once
 #include <QComboBox>
 #include <QDialog>
+#include <QFormLayout>
+#include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QGroupBox>
-#include <QFormLayout>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
-#include <QTextEdit>
 #include <optional>
 #include <opencv2/core.hpp>
 
@@ -32,7 +32,9 @@ public:
     explicit LogWindow(QWidget* parent = nullptr);
     void append(const QString& text);
 private:
-    QTextEdit* edit_;
+    QPlainTextEdit* edit_;
+    QString lastMissItem_;
+    int lastMissCount_ = 0;
 };
 
 class ImageViewer : public QDialog {
@@ -156,36 +158,37 @@ private:
     QPushButton* targetAddBtn_;
 };
 
-class AdbSettingsDialog : public FitDialog {
+// 앱플레이어 및 ADB 통합 설정 창
+class PlayerAdbSettingsDialog : public FitDialog {
     Q_OBJECT
 public:
-    AdbSettingsDialog(AdbBackend* backend, const QString& playerKey, QWidget* parent = nullptr);
-    QPair<QString, QString> resultSettings() const;   // (mode, path)
-private:
-    void browse();
-    void search();
-    void applyCandidate();
-    void updateEnabled();
-    void acceptSettings();
-    AdbBackend* backend_;
-    QString playerKey_;
-    QComboBox* mode_;
-    QLineEdit* pathEdit_;
-    QPushButton* browseBtn_;
-    QComboBox* candidates_;
-};
+    struct Result {
+        QString playerKey;
+        QString endpoint;
+        QString adbMode;   // auto | manual
+        QString adbPath;
+    };
 
-class PlayerSettingsDialog : public FitDialog {
-    Q_OBJECT
-public:
-    PlayerSettingsDialog(AdbBackend* backend, const QString& playerKey, const QString& endpoint, QWidget* parent = nullptr);
-    QPair<QString, QString> resultSettings() const;   // (playerKey, endpoint)
+    PlayerAdbSettingsDialog(AdbBackend* backend, const QString& playerKey, const QString& endpoint, QWidget* parent = nullptr);
+    Result resultSettings() const;
+
 private:
     QString selectedPlayerKey() const;
     void refreshDevices(bool silent, const QString* preserveEndpoint = nullptr);
+    void browseAdb();
+    void searchAdb();
+    void applyCandidate();
+    void updateAdbEnabled();
+    void acceptSettings();
     void rejectSettings();
+
     AdbBackend* backend_;
     QString originalPlayer_;
+    QString originalManualAdb_;
     QComboBox* playerCombo_;
     QComboBox* deviceCombo_;
+    QComboBox* modeCombo_;
+    QLineEdit* pathEdit_;
+    QPushButton* browseBtn_;
+    QComboBox* candidatesCombo_;
 };

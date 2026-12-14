@@ -23,54 +23,14 @@ namespace {
 
 const QSet<QString>& validProcessing() {
     static const QSet<QString> s = {
-        QStringLiteral("none"), QStringLiteral("next_step"), QStringLiteral("disable_next_step"),
-        QStringLiteral("target_image"), QStringLiteral("disable_target_image"),
-        QStringLiteral("enable_target_image")};
+        QStringLiteral("none"), QStringLiteral("next_step"), QStringLiteral("target_image"),
+        QStringLiteral("disable_target_image"), QStringLiteral("enable_target_image")};
     return s;
-}
-
-QString legacyProcessing(const QString& v, const QString& fallback) {
-    if (v == QLatin1String("next")) return QStringLiteral("next_step");
-    if (v == QLatin1String("disable_next")) return QStringLiteral("disable_next_step");
-    if (v == QLatin1String("activate_target")) return QStringLiteral("target_image");
-    if (v == QLatin1String("disable_next_image")) return QStringLiteral("disable_target_image");
-    return fallback;
-}
-
-QString afterRunFromJson(const QJsonObject& d) {
-    const QString value = d.value(QStringLiteral("after_run")).toString().trimmed();
-    if (validProcessing().contains(value)) return value;
-    if (value == QLatin1String("disable_next_image")) return QStringLiteral("disable_target_image");
-    if (value == QLatin1String("next")) return QStringLiteral("next_step");
-    if (value == QLatin1String("disable_next")) return QStringLiteral("disable_next_step");
-    if (value == QLatin1String("activate_target")) return QStringLiteral("target_image");
-    if (value == QLatin1String("disable")) return QStringLiteral("disable_next_step");
-
-    const bool oldOnce = d.value(QStringLiteral("once")).toBool(false);
-    const QString oldNext = d.value(QStringLiteral("next_item")).toString().trimmed();
-    if (!oldNext.isEmpty()) return QStringLiteral("target_image");
-    return oldOnce ? QStringLiteral("disable_next_step") : QStringLiteral("next_step");
-}
-
-QString targetItemFromJson(const QJsonObject& d) {
-    const QJsonValue list = d.value(QStringLiteral("target_items"));
-    if (list.isArray()) {
-        QStringList cleaned;
-        for (const QJsonValue& v : list.toArray()) {
-            const QString s = v.toString().trimmed();
-            if (!s.isEmpty()) cleaned << s;
-        }
-        if (!cleaned.isEmpty()) return cleaned.join(QStringLiteral(", "));
-    }
-    const QString value = d.value(QStringLiteral("target_item")).toString().trimmed();
-    if (!value.isEmpty()) return value;
-    return d.value(QStringLiteral("next_item")).toString().trimmed();
 }
 
 QString processingFromJson(const QJsonObject& d, const QString& key, const QString& def) {
     const QString value = d.value(key).isUndefined() ? def : d.value(key).toString(def).trimmed();
-    if (validProcessing().contains(value)) return value;
-    return legacyProcessing(value, def);
+    return validProcessing().contains(value) ? value : def;
 }
 
 }  // namespace
@@ -110,7 +70,6 @@ QJsonObject MacroItem::toJson() const {
     o.insert(QStringLiteral("actions"), acts);
     o.insert(QStringLiteral("after_run"), afterRun);
     o.insert(QStringLiteral("target_item"), targetItem);
-    o.insert(QStringLiteral("target_items"), QJsonArray::fromStringList(targetItemsList()));
     o.insert(QStringLiteral("failure_after_run"), failureAfterRun);
     o.insert(QStringLiteral("failure_target_item"), failureTargetItem);
     o.insert(QStringLiteral("retry_interval_ms"), retryIntervalMs);
@@ -138,8 +97,8 @@ MacroItem MacroItem::fromJson(const QJsonObject& d) {
     for (const QJsonValue& a : d.value(QStringLiteral("actions")).toArray())
         m.actions.append(MacroAction::fromJson(a.toObject()));
 
-    m.afterRun = afterRunFromJson(d);
-    m.targetItem = targetItemFromJson(d);
+    m.afterRun = processingFromJson(d, QStringLiteral("after_run"), QStringLiteral("next_step"));
+    m.targetItem = d.value(QStringLiteral("target_item")).toString().trimmed();
     m.failureAfterRun = processingFromJson(d, QStringLiteral("failure_after_run"), QStringLiteral("next_step"));
     m.failureTargetItem = d.value(QStringLiteral("failure_target_item")).toString().trimmed();
     m.retryIntervalMs = qMax(0, d.value(QStringLiteral("retry_interval_ms")).toInt(1000));
@@ -158,6 +117,11 @@ QJsonObject MacroProject::toJson() const {
     o.insert(QStringLiteral("player_type"), playerType);
     o.insert(QStringLiteral("scan_delay_ms"), scanDelayMs);
     o.insert(QStringLiteral("start_step"), qMax(1, startStep));
+    if (captureResolution.isValid() && captureResolution.width() > 0 && captureResolution.height() > 0) {
+        QJsonArray res;
+        res << captureResolution.width() << captureResolution.height();
+        o.insert(QStringLiteral("capture_resolution"), res);
+    }
     QJsonArray seq, alw;
     for (const MacroItem& m : sequence) seq.append(m.toJson());
     for (const MacroItem& m : always) alw.append(m.toJson());
@@ -175,6 +139,12 @@ MacroProject MacroProject::fromJson(const QJsonObject& d) {
     p.playerType = d.value(QStringLiteral("player_type")).toString(QStringLiteral("auto"));
     p.scanDelayMs = d.value(QStringLiteral("scan_delay_ms")).toInt(250);
     p.startStep = qMax(1, d.value(QStringLiteral("start_step")).toInt(1));
+    const QJsonValue resVal = d.value(QStringLiteral("capture_resolution"));
+    if (resVal.isArray() && resVal.toArray().size() == 2) {
+        const QJsonArray r = resVal.toArray();
+        const int w = r[0].toInt(), h = r[1].toInt();
+        if (w > 0 && h > 0) p.captureResolution = QSize(w, h);
+    }
     for (const QJsonValue& v : d.value(QStringLiteral("sequence")).toArray())
         p.sequence.append(MacroItem::fromJson(v.toObject()));
     for (const QJsonValue& v : d.value(QStringLiteral("always")).toArray())

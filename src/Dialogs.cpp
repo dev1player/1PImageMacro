@@ -10,14 +10,16 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QIntValidator>
+#include <QJsonArray>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
-#include <QSet>
-#include <QJsonArray>
 #include <QScrollArea>
+#include <QSet>
 #include <QShowEvent>
+#include <QTextBlock>
+#include <QTextCursor>
 #include <QVBoxLayout>
 
 // ---------------------------------------------------------------- FitDialog / LogWindow
@@ -34,12 +36,17 @@ LogWindow::LogWindow(QWidget* parent) : FitDialog(parent) {
     setWindowTitle(KR("실행 로그"));
     resize(760, 460);
     auto* layout = new QVBoxLayout(this);
-    edit_ = new QTextEdit;
+    edit_ = new QPlainTextEdit;
     edit_->setReadOnly(true);
+    edit_->setMaximumBlockCount(5000);
     layout->addWidget(edit_);
     auto* row = new QHBoxLayout;
     auto* clearBtn = new QPushButton(KR("로그 지우기"));
-    connect(clearBtn, &QPushButton::clicked, edit_, &QTextEdit::clear);
+    connect(clearBtn, &QPushButton::clicked, this, [this] {
+        edit_->clear();
+        lastMissItem_.clear();
+        lastMissCount_ = 0;
+    });
     auto* closeBtn = new QPushButton(KR("닫기"));
     connect(closeBtn, &QPushButton::clicked, this, &QWidget::close);
     row->addStretch(1);
@@ -48,7 +55,34 @@ LogWindow::LogWindow(QWidget* parent) : FitDialog(parent) {
     layout->addLayout(row);
 }
 
-void LogWindow::append(const QString& text) { edit_->append(text); }
+void LogWindow::append(const QString& text) {
+    // 연속된 동일 항목의 재시도 실패 로그는 마지막 줄을 요약 갱신하여 로그 비대화를 방지한다.
+    static const QString prefix = QStringLiteral("[SINGLE] ");
+    const QString marker = KR(" 인식 실패 / 유사도 ");
+    const int markerIdx = text.startsWith(prefix) ? text.indexOf(marker, prefix.size()) : -1;
+    const bool isRetryMiss = markerIdx > prefix.size() && text.contains(KR("ms 후 재시도 "));
+    if (isRetryMiss) {
+        const QString itemName = text.mid(prefix.size(), markerIdx - prefix.size());
+        if (itemName == lastMissItem_ && lastMissCount_ > 0 && !edit_->document()->isEmpty()) {
+            ++lastMissCount_;
+            QTextBlock last = edit_->document()->lastBlock();
+            if (last.isValid()) {
+                QTextCursor cursor(last);
+                cursor.movePosition(QTextCursor::StartOfBlock);
+                cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+                cursor.insertText(text + KR(" (누적 보고 %1회)").arg(lastMissCount_));
+                edit_->ensureCursorVisible();
+                return;
+            }
+        }
+        lastMissItem_ = itemName;
+        lastMissCount_ = 1;
+    } else {
+        lastMissItem_.clear();
+        lastMissCount_ = 0;
+    }
+    edit_->appendPlainText(text);
+}
 
 // ---------------------------------------------------------------- ImageViewer
 ImageViewer::ImageViewer(const QString& path, QWidget* parent) : QDialog(parent) {
@@ -667,183 +701,185 @@ MacroAction ActionDialog::getAction() const {
     return MacroAction(kind, p);
 }
 
-// ---------------------------------------------------------------- ADB 설정
-AdbSettingsDialog::AdbSettingsDialog(AdbBackend* backend, const QString& playerKey, QWidget* parent)
-    : FitDialog(parent), backend_(backend), playerKey_(playerKey) {
-    setWindowTitle(KR("ADB 설정"));
-    resize(760, 300);
+// ---------------------------------------------------------------- 앱플레이어 / ADB 통합 설정
+PlayerAdbSettingsDialog::PlayerAdbSettingsDialog(AdbBackend* backend, const QString& playerKey, const QString& endpoint,
+                                                 QWidget* parent)
+    : FitDialog(parent), backend_(backend), originalPlayer_(backend->playerKey), originalManualAdb_(backend->manualAdbPath) {
+    setWindowTitle(KR("앱플 / ADB 설정"));
+    resize(720, 380);
     auto* layout = new QVBoxLayout(this);
-    auto* form = new QFormLayout;
-    mode_ = new QComboBox;
-    mode_->addItem(KR("자동 검색"), QStringLiteral("auto"));
-    mode_->addItem(KR("직접 지정"), QStringLiteral("manual"));
-    form->addRow(KR("ADB 방식"), mode_);
+
+    // 1. 앱플레이어 & 연결 디바이스
+    auto* playerGroup = new QGroupBox(KR("앱플레이어 연결"));
+    auto* playerForm = new QFormLayout(playerGroup);
+    playerCombo_ = new QComboBox;
+    for (const auto& c : AdbBackend::playerChoices()) playerCombo_->addItem(c.second, c.first);
+    const int idx = playerCombo_->findData(playerKey);
+    playerCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
+
+    deviceCombo_ = new QComboBox;
+    deviceCombo_->setEditable(true);
+    deviceCombo_->setInsertPolicy(QComboBox::NoInsert);
+    deviceCombo_->setMinimumWidth(280);
+    auto* refreshBtn = new QPushButton(KR("새로고침"));
+    auto* deviceRow = new QHBoxLayout;
+    deviceRow->setContentsMargins(0, 0, 0, 0);
+    deviceRow->setSpacing(6);
+    deviceRow->addWidget(deviceCombo_, 1);
+    deviceRow->addWidget(refreshBtn);
+
+    playerForm->addRow(KR("앱플레이어"), playerCombo_);
+    playerForm->addRow(KR("연결 디바이스"), deviceRow);
+    layout->addWidget(playerGroup);
+
+    // 2. ADB 실행 파일
+    auto* adbGroup = new QGroupBox(KR("ADB 실행 파일"));
+    auto* adbForm = new QFormLayout(adbGroup);
+    modeCombo_ = new QComboBox;
+    modeCombo_->addItem(KR("자동 (포함된 ADB → PATH)"), QStringLiteral("auto"));
+    modeCombo_->addItem(KR("직접 지정"), QStringLiteral("manual"));
+    adbForm->addRow(KR("ADB 방식"), modeCombo_);
 
     auto* pathRow = new QHBoxLayout;
+    pathRow->setContentsMargins(0, 0, 0, 0);
+    pathRow->setSpacing(6);
     pathEdit_ = new QLineEdit;
     pathEdit_->setPlaceholderText(QStringLiteral("예: C:\\Android\\platform-tools\\adb.exe"));
     browseBtn_ = new QPushButton(KR("찾아보기"));
     pathRow->addWidget(pathEdit_, 1);
     pathRow->addWidget(browseBtn_);
-    form->addRow(KR("ADB 실행 파일"), pathRow);
+    adbForm->addRow(KR("ADB 경로"), pathRow);
 
-    candidates_ = new QComboBox;
-    candidates_->setMinimumWidth(460);
+    candidatesCombo_ = new QComboBox;
+    candidatesCombo_->setMinimumWidth(440);
     auto* searchBtn = new QPushButton(KR("다시 검색"));
     auto* candRow = new QHBoxLayout;
-    candRow->addWidget(candidates_, 1);
+    candRow->setContentsMargins(0, 0, 0, 0);
+    candRow->setSpacing(6);
+    candRow->addWidget(candidatesCombo_, 1);
     candRow->addWidget(searchBtn);
-    form->addRow(KR("검색 결과"), candRow);
-    layout->addLayout(form);
+    adbForm->addRow(KR("검색 결과"), candRow);
+    layout->addWidget(adbGroup);
 
-    auto* info = new QLabel(KR("자동 검색은 프로그램에 포함된 ADB → 실행 중인 앱플레이어 폴더 → 일반 설치 폴더 → PATH 순서로 찾습니다.\n"
-                               "배포 시 tools\\adb\\ 폴더에 platform-tools의 adb.exe와 관련 DLL을 함께 넣으면 자동으로 사용합니다."));
+    auto* info = new QLabel(KR("자동 모드에서는 프로그램에 포함된 tools\\adb\\adb.exe를 우선 사용하며, 없을 경우 PATH에서 찾습니다."));
     info->setWordWrap(true);
     info->setProperty("muted", true);
     layout->addWidget(info);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    connect(buttons, &QDialogButtonBox::accepted, this, &AdbSettingsDialog::acceptSettings);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, this, &PlayerAdbSettingsDialog::acceptSettings);
+    connect(buttons, &QDialogButtonBox::rejected, this, &PlayerAdbSettingsDialog::rejectSettings);
     layout->addWidget(buttons);
 
-    connect(browseBtn_, &QPushButton::clicked, this, &AdbSettingsDialog::browse);
-    connect(searchBtn, &QPushButton::clicked, this, &AdbSettingsDialog::search);
-    connect(candidates_, &QComboBox::currentIndexChanged, this, [this](int) { applyCandidate(); });
-    connect(mode_, &QComboBox::currentIndexChanged, this, [this](int) { updateEnabled(); });
+    connect(playerCombo_, &QComboBox::currentIndexChanged, this, [this](int) { refreshDevices(true); });
+    connect(refreshBtn, &QPushButton::clicked, this, [this] { refreshDevices(false); });
+    connect(browseBtn_, &QPushButton::clicked, this, &PlayerAdbSettingsDialog::browseAdb);
+    connect(searchBtn, &QPushButton::clicked, this, &PlayerAdbSettingsDialog::searchAdb);
+    connect(candidatesCombo_, &QComboBox::currentIndexChanged, this, [this](int) { applyCandidate(); });
+    connect(modeCombo_, &QComboBox::currentIndexChanged, this, [this](int) { updateAdbEnabled(); });
 
     if (!backend->manualAdbPath.isEmpty()) {
-        mode_->setCurrentIndex(mode_->findData(QStringLiteral("manual")));
+        modeCombo_->setCurrentIndex(modeCombo_->findData(QStringLiteral("manual")));
         pathEdit_->setText(backend->manualAdbPath);
     } else {
-        mode_->setCurrentIndex(mode_->findData(QStringLiteral("auto")));
+        modeCombo_->setCurrentIndex(modeCombo_->findData(QStringLiteral("auto")));
         if (!backend->adbPath.isEmpty()) pathEdit_->setText(backend->adbPath);
     }
-    search();
-    updateEnabled();
+    searchAdb();
+    updateAdbEnabled();
+    refreshDevices(true, &endpoint);
 }
 
-void AdbSettingsDialog::browse() {
+QString PlayerAdbSettingsDialog::selectedPlayerKey() const {
+    const QString k = playerCombo_->currentData().toString();
+    return k.isEmpty() ? QStringLiteral("auto") : k;
+}
+
+void PlayerAdbSettingsDialog::refreshDevices(bool silent, const QString* preserveEndpoint) {
+    const QString current = preserveEndpoint ? *preserveEndpoint : deviceCombo_->currentText().trimmed();
+    const QString key = selectedPlayerKey();
+    backend_->setPlayer(key);
+    QStringList devices;
+    try {
+        devices = backend_->listDevices();
+    } catch (const std::exception& exc) {
+        if (!silent) {
+            const QString msg = dynamic_cast<const AdbError*>(&exc) ? static_cast<const AdbError&>(exc).message : QString::fromUtf8(exc.what());
+            QMessageBox::warning(this, KR("앱플 / ADB 설정"), msg);
+        }
+    }
+    const QStringList presets = AdbBackend::suggestedEndpoints(key);
+    QStringList merged;
+    for (const QString& e : devices + presets)
+        if (!e.isEmpty() && !merged.contains(e)) merged << e;
+    const QSignalBlocker blocker(deviceCombo_);
+    deviceCombo_->clear();
+    deviceCombo_->addItems(merged);
+    if (!current.isEmpty()) {
+        if (!merged.contains(current)) deviceCombo_->addItem(current);
+        deviceCombo_->setCurrentText(current);
+    } else if (!merged.isEmpty()) {
+        deviceCombo_->setCurrentIndex(0);
+    }
+    if (!silent)
+        QMessageBox::information(this, KR("앱플 / ADB 설정"),
+                                 KR("연결된 디바이스 %1개 / 후보 %2개를 찾았습니다.").arg(devices.size()).arg(merged.size()));
+}
+
+void PlayerAdbSettingsDialog::browseAdb() {
     const QString path = QFileDialog::getOpenFileName(this, KR("adb.exe 선택"), pathEdit_->text(),
                                                       QStringLiteral("ADB executable (adb.exe *.exe);;All files (*)"));
     if (!path.isEmpty()) {
-        mode_->setCurrentIndex(mode_->findData(QStringLiteral("manual")));
+        modeCombo_->setCurrentIndex(modeCombo_->findData(QStringLiteral("manual")));
         pathEdit_->setText(path);
     }
 }
 
-void AdbSettingsDialog::search() {
-    const QSignalBlocker blocker(candidates_);
-    candidates_->clear();
-    const auto candidates = backend_->findAdbCandidates(playerKey_);
-    for (const auto& c : candidates) candidates_->addItem(c.second + QStringLiteral("  |  ") + c.first, c.first);
+void PlayerAdbSettingsDialog::searchAdb() {
+    const QSignalBlocker blocker(candidatesCombo_);
+    candidatesCombo_->clear();
+    const auto candidates = backend_->findAdbCandidates();
+    for (const auto& c : candidates) candidatesCombo_->addItem(c.second + QStringLiteral("  |  ") + c.first, c.first);
     if (!candidates.isEmpty()) {
-        candidates_->setCurrentIndex(0);
-        if (mode_->currentData().toString() == QLatin1String("auto")) pathEdit_->setText(candidates.first().first);
+        candidatesCombo_->setCurrentIndex(0);
+        if (modeCombo_->currentData().toString() == QLatin1String("auto")) pathEdit_->setText(candidates.first().first);
     } else {
-        candidates_->addItem(KR("검색된 ADB가 없습니다."), QString());
+        candidatesCombo_->addItem(KR("검색된 ADB가 없습니다."), QString());
     }
 }
 
-void AdbSettingsDialog::applyCandidate() {
-    const QString path = candidates_->currentData().toString();
-    if (!path.isEmpty() && mode_->currentData().toString() == QLatin1String("auto")) pathEdit_->setText(path);
+void PlayerAdbSettingsDialog::applyCandidate() {
+    const QString path = candidatesCombo_->currentData().toString();
+    if (!path.isEmpty() && modeCombo_->currentData().toString() == QLatin1String("auto")) pathEdit_->setText(path);
 }
 
-void AdbSettingsDialog::updateEnabled() {
-    const bool manual = mode_->currentData().toString() == QLatin1String("manual");
+void PlayerAdbSettingsDialog::updateAdbEnabled() {
+    const bool manual = modeCombo_->currentData().toString() == QLatin1String("manual");
     pathEdit_->setReadOnly(!manual);
     browseBtn_->setEnabled(manual);
 }
 
-void AdbSettingsDialog::acceptSettings() {
-    if (mode_->currentData().toString() == QLatin1String("manual")) {
+void PlayerAdbSettingsDialog::acceptSettings() {
+    if (modeCombo_->currentData().toString() == QLatin1String("manual")) {
         const QString path = pathEdit_->text().trimmed();
         if (path.isEmpty() || !QFileInfo(path).isFile()) {
-            QMessageBox::warning(this, KR("ADB 설정"), KR("유효한 adb.exe(또는 앱플레이어 ADB 실행 파일)를 지정하세요."));
+            QMessageBox::warning(this, KR("앱플 / ADB 설정"), KR("유효한 adb.exe(또는 앱플레이어 ADB 실행 파일)를 지정하세요."));
             return;
         }
     }
     accept();
 }
 
-QPair<QString, QString> AdbSettingsDialog::resultSettings() const {
-    return {mode_->currentData().toString(), pathEdit_->text().trimmed()};
-}
-
-// ---------------------------------------------------------------- 앱플레이어 설정
-PlayerSettingsDialog::PlayerSettingsDialog(AdbBackend* backend, const QString& playerKey, const QString& endpoint, QWidget* parent)
-    : FitDialog(parent), backend_(backend), originalPlayer_(backend->playerKey) {
-    setWindowTitle(KR("앱플 설정"));
-    resize(540, 210);
-    auto* layout = new QVBoxLayout(this);
-    auto* form = new QFormLayout;
-    playerCombo_ = new QComboBox;
-    for (const auto& c : AdbBackend::playerChoices()) playerCombo_->addItem(c.second, c.first);
-    const int idx = playerCombo_->findData(playerKey);
-    playerCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
-    deviceCombo_ = new QComboBox;
-    deviceCombo_->setEditable(true);
-    deviceCombo_->setInsertPolicy(QComboBox::NoInsert);
-    deviceCombo_->setMinimumWidth(260);
-    auto* refreshBtn = new QPushButton(KR("새로고침"));
-    auto* deviceRow = new QHBoxLayout;
-    deviceRow->setContentsMargins(0, 0, 0, 0);
-    deviceRow->setSpacing(4);
-    deviceRow->addWidget(deviceCombo_, 1);
-    deviceRow->addWidget(refreshBtn);
-    form->addRow(KR("앱플레이어"), playerCombo_);
-    form->addRow(KR("연결 디바이스"), deviceRow);
-    layout->addLayout(form);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &PlayerSettingsDialog::rejectSettings);
-    layout->addWidget(buttons);
-    connect(playerCombo_, &QComboBox::currentIndexChanged, this, [this](int) { refreshDevices(true); });
-    connect(refreshBtn, &QPushButton::clicked, this, [this] { refreshDevices(false); });
-    refreshDevices(true, &endpoint);
-}
-
-QString PlayerSettingsDialog::selectedPlayerKey() const {
-    const QString k = playerCombo_->currentData().toString();
-    return k.isEmpty() ? QStringLiteral("auto") : k;
-}
-
-void PlayerSettingsDialog::refreshDevices(bool silent, const QString* preserveEndpoint) {
-    const QString current = preserveEndpoint ? *preserveEndpoint : deviceCombo_->currentText().trimmed();
-    try {
-        const QString key = selectedPlayerKey();
-        backend_->setPlayer(key);
-        const QStringList devices = backend_->listDevices();
-        const QStringList presets = AdbBackend::suggestedEndpoints(key);
-        QStringList merged;
-        for (const QString& e : devices + presets)
-            if (!e.isEmpty() && !merged.contains(e)) merged << e;
-        const QSignalBlocker blocker(deviceCombo_);
-        deviceCombo_->clear();
-        deviceCombo_->addItems(merged);
-        if (!current.isEmpty()) {
-            if (!merged.contains(current)) deviceCombo_->addItem(current);
-            deviceCombo_->setCurrentText(current);
-        } else if (!merged.isEmpty()) {
-            deviceCombo_->setCurrentIndex(0);
-        }
-        if (!silent)
-            QMessageBox::information(this, KR("앱플 설정"), KR("연결된 디바이스 %1개 / 후보 %2개를 찾았습니다.").arg(devices.size()).arg(merged.size()));
-    } catch (const std::exception& exc) {
-        if (!current.isEmpty()) deviceCombo_->setCurrentText(current);
-        if (!silent) {
-            const QString msg = dynamic_cast<const AdbError*>(&exc) ? static_cast<const AdbError&>(exc).message : QString::fromUtf8(exc.what());
-            QMessageBox::warning(this, KR("앱플 설정"), msg);
-        }
-    }
-}
-
-void PlayerSettingsDialog::rejectSettings() {
+void PlayerAdbSettingsDialog::rejectSettings() {
     backend_->setPlayer(originalPlayer_);
+    try {
+        backend_->setManualAdbPath(originalManualAdb_);
+    } catch (const std::exception&) {
+    }
     reject();
 }
 
-QPair<QString, QString> PlayerSettingsDialog::resultSettings() const {
-    return {selectedPlayerKey(), deviceCombo_->currentText().trimmed()};
+PlayerAdbSettingsDialog::Result PlayerAdbSettingsDialog::resultSettings() const {
+    return {selectedPlayerKey(), deviceCombo_->currentText().trimmed(), modeCombo_->currentData().toString(),
+            pathEdit_->text().trimmed()};
 }

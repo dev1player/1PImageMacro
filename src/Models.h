@@ -4,11 +4,12 @@
 #include <QList>
 #include <QMetaType>
 #include <QRect>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 #include <optional>
 
-// 매크로 액션 1개 (type + params). 기존 .imacro(JSON) 포맷과 호환됩니다.
+// 매크로 액션 1개 (type + params). .imacro(JSON) 포맷과 호환됩니다.
 struct MacroAction {
     QString type = QStringLiteral("wait");
     QJsonObject params;
@@ -54,6 +55,7 @@ struct MacroProject {
     QString playerType = QStringLiteral("auto");
     int scanDelayMs = 250;
     int startStep = 1;
+    QSize captureResolution;
     QJsonArray sequenceLayout;
     QJsonArray alwaysLayout;
 

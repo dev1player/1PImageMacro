@@ -17,17 +17,17 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
-#include <QIcon>
-#include <QPixmap>
-#include <QStyle>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QInputDialog>
 #include <QIntValidator>
 #include <QJsonDocument>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTextEdit>
 #include <QTimer>
 #include <QToolTip>
@@ -57,9 +57,17 @@ QString MainWindow::exceptionText(const std::exception& exc) {
 MainWindow::MainWindow() : settings_(QStringLiteral("1PImageMacro"), QStringLiteral("1P Image Macro")) {
     setWindowTitle(QStringLiteral("1P Image Macro"));
     logWindow_ = new LogWindow(this);
+    propertySaveTimer_ = new QTimer(this);
+    propertySaveTimer_->setSingleShot(true);
+    propertySaveTimer_->setInterval(150);
+    connect(propertySaveTimer_, &QTimer::timeout, this, &MainWindow::saveProperties);
+
     buildUi();
     loadAppSettings();
-    refreshDevices(true);
+    if (deviceEndpoint_.isEmpty()) {
+        const QStringList presets = AdbBackend::suggestedEndpoints(selectedPlayerKey());
+        if (!presets.isEmpty()) deviceEndpoint_ = presets.first();
+    }
     resizeToMinimum();
 }
 
@@ -81,7 +89,6 @@ void MainWindow::buildUi() {
     form_ = ui_->ImageMacroMainForm;
     connectBtn_ = ui_->connectButton;
     playerSettingsBtn_ = ui_->playerSettingsButton;
-    adbBtn_ = ui_->adbButton;
     newBtn_ = ui_->newButton;
     saveBtn_ = ui_->saveButton;
     loadBtn_ = ui_->loadButton;
@@ -172,7 +179,7 @@ void MainWindow::buildUi() {
     // ----- 콤보박스 항목 -----
     configureAfterRunCombo(true);
     failureAfterRunCombo_->addItem(KR("다음 단계로 이동"), QStringLiteral("next_step"));
-    failureAfterRunCombo_->addItem(KR("대상 이미지로 이동"), QStringLiteral("target_image"));
+    failureAfterRunCombo_->addItem(KR("대상 항목으로 이동"), QStringLiteral("target_image"));
     failureAfterRunCombo_->setCurrentIndex(failureAfterRunCombo_->findData(QStringLiteral("next_step")));
 
     actionPasteShortcut_ = new QShortcut(QKeySequence::Paste, this);
@@ -186,8 +193,7 @@ void MainWindow::buildUi() {
 
 void MainWindow::connectSignals() {
     connect(connectBtn_, &QPushButton::clicked, this, &MainWindow::connectDevice);
-    connect(playerSettingsBtn_, &QPushButton::clicked, this, &MainWindow::showPlayerSettings);
-    connect(adbBtn_, &QPushButton::clicked, this, &MainWindow::showAdbSettings);
+    connect(playerSettingsBtn_, &QPushButton::clicked, this, &MainWindow::showPlayerAdbSettings);
     connect(startBtn_, &QPushButton::clicked, this, &MainWindow::startMacro);
     connect(pauseBtn_, &QPushButton::clicked, this, &MainWindow::togglePause);
     connect(stopBtn_, &QPushButton::clicked, this, &MainWindow::stopMacro);
@@ -224,6 +230,7 @@ void MainWindow::connectSignals() {
 
     connect(retryIntervalSpin_, &QSpinBox::valueChanged, this, [this](int) { saveProperties(); });
     connect(maxRetriesSpin_, &QSpinBox::valueChanged, this, [this](int) { saveProperties(); });
+    connect(thresholdEdit_, &QLineEdit::textEdited, this, [this](const QString&) { scheduleSaveProperties(); });
     connect(thresholdEdit_, &QLineEdit::editingFinished, this, &MainWindow::saveThresholdText);
     connect(afterRunCombo_, &QComboBox::currentIndexChanged, this, [this](int) { onAfterRunChanged(); });
     connect(failureAfterRunCombo_, &QComboBox::currentIndexChanged, this, [this](int) { onAfterRunChanged(); });
@@ -231,9 +238,10 @@ void MainWindow::connectSignals() {
     connect(failureTargetItemCombo_, &QComboBox::currentIndexChanged, this, [this](int) { saveProperties(); });
     if (targetItemCombo_->lineEdit()) connect(targetItemCombo_->lineEdit(), &QLineEdit::editingFinished, this, [this] { saveProperties(); });
     if (failureTargetItemCombo_->lineEdit()) connect(failureTargetItemCombo_->lineEdit(), &QLineEdit::editingFinished, this, [this] { saveProperties(); });
-    connect(targetItemText_, &QLineEdit::editingFinished, this, [this] { saveProperties(); });
-    connect(targetItemText_, &QLineEdit::textEdited, this, [this](const QString&) { saveProperties(); });
+    connect(targetItemText_, &QLineEdit::editingFinished, this, &MainWindow::flushPendingPropertySave);
+    connect(targetItemText_, &QLineEdit::textEdited, this, [this](const QString&) { scheduleSaveProperties(); });
     connect(targetAddBtn_, &QPushButton::clicked, this, &MainWindow::addSelectedAlwaysTarget);
+    connect(roiEdit_, &QLineEdit::textEdited, this, [this](const QString&) { scheduleSaveProperties(); });
     connect(roiEdit_, &QLineEdit::editingFinished, this, &MainWindow::saveRoiText);
     connect(roiInputBtn_, &QPushButton::clicked, this, &MainWindow::inputRoiNumbers);
     connect(roiSelectBtn_, &QPushButton::clicked, this, &MainWindow::selectRoi);
@@ -249,7 +257,7 @@ void MainWindow::configureAfterRunCombo(bool isSequence) {
     afterRunCombo_->clear();
     if (isSequence) {
         afterRunCombo_->addItem(KR("다음 단계로 이동"), QStringLiteral("next_step"));
-        afterRunCombo_->addItem(KR("대상 이미지로 이동"), QStringLiteral("target_image"));
+        afterRunCombo_->addItem(KR("대상 항목으로 이동"), QStringLiteral("target_image"));
     } else {
         afterRunCombo_->addItem(KR("아무것도 안함"), QStringLiteral("none"));
         afterRunCombo_->addItem(KR("대상 이미지 활성화"), QStringLiteral("enable_target_image"));
@@ -303,6 +311,7 @@ MainWindow::CurrentMacro MainWindow::currentMacroAndList() const {
 
 void MainWindow::onSelectionChanged(MacroTreeWidget* source) {
     if (synchronizingSelection_ || savingProperties_) return;
+    flushPendingPropertySave();
     synchronizingSelection_ = true;
 
     if (source->currentItem()) {
@@ -390,19 +399,16 @@ void MainWindow::normalizeAllNames() {
 
 void MainWindow::refreshTargetItemOptions() {
     if (!targetItemCombo_) return;
-    // 단일 활성 리스트용 후보 (이미지 항목만)
+    // 단일 활성 리스트의 이동 대상 후보 (이미지 항목 + 빈 작업)
     QStringList seqValues;
     QSet<QString> seenSeq;
     for (const MacroItem& m : sequenceList_->macros()) {
-        if (m.itemType != QLatin1String("image")) continue;
         const QString v = m.name.trimmed();
         if (!v.isEmpty() && !seenSeq.contains(v.toLower())) {
             seenSeq.insert(v.toLower());
             seqValues << v;
         }
     }
-    // 목록 내용이 바뀐 경우에만 콤보박스를 다시 채운다.
-    // (값을 선택하는 도중에 그 콤보박스를 비우면 오류가 나므로, 같으면 건드리지 않는다)
     auto syncCombo = [](QComboBox* combo, const QStringList& values, const QString& placeholder) {
         QStringList existing;
         for (int i = 1; i < combo->count(); ++i) existing << combo->itemText(i);
@@ -419,7 +425,7 @@ void MainWindow::refreshTargetItemOptions() {
         configureCompleter(combo);
     };
     for (QComboBox* combo : {targetItemCombo_, failureTargetItemCombo_})
-        syncCombo(combo, seqValues, KR("단일 활성 리스트 이미지 이름 검색"));
+        syncCombo(combo, seqValues, KR("단일 활성 리스트 항목 이름 검색"));
     // 전체 순환 리스트용 후보 (항목 + 폴더)
     QStringList alwaysValues;
     QSet<QString> seenAlways;
@@ -486,47 +492,36 @@ void MainWindow::loadAppSettings() {
     updateAdbStatus();
 }
 
-void MainWindow::updateAdbStatus() { adbBtn_->setToolTip(backend_.adbStatus()); }
+void MainWindow::updateAdbStatus() { playerSettingsBtn_->setToolTip(backend_.adbStatus()); }
 
 QString MainWindow::selectedPlayerKey() const { return playerKey_.isEmpty() ? QStringLiteral("auto") : playerKey_; }
 
-void MainWindow::showPlayerSettings() {
-    PlayerSettingsDialog dlg(&backend_, playerKey_, deviceEndpoint_, this);
-    if (dlg.exec() != QDialog::Accepted) {
-        backend_.setPlayer(playerKey_);
-        return;
-    }
-    const auto result = dlg.resultSettings();
-    playerKey_ = result.first;
-    deviceEndpoint_ = result.second;
-    backend_.setPlayer(playerKey_);
-    settings_.setValue(QStringLiteral("player/type"), playerKey_);
-    settings_.setValue(QStringLiteral("player/endpoint"), deviceEndpoint_);
-    updateAdbStatus();
-    writeLog(KR("[INFO] 앱플 설정: %1 / %2").arg(AdbBackend::playerLabel(playerKey_), deviceEndpoint_.isEmpty() ? KR("(미지정)") : deviceEndpoint_));
-}
-
-void MainWindow::showAdbSettings() {
+void MainWindow::showPlayerAdbSettings() {
     backend_.setPlayer(selectedPlayerKey());
-    AdbSettingsDialog dlg(&backend_, selectedPlayerKey(), this);
+    PlayerAdbSettingsDialog dlg(&backend_, selectedPlayerKey(), deviceEndpoint_, this);
     if (dlg.exec() != QDialog::Accepted) return;
     const auto result = dlg.resultSettings();
     try {
-        if (result.first == QLatin1String("manual")) {
-            backend_.setManualAdbPath(result.second);
+        if (result.adbMode == QLatin1String("manual")) {
+            backend_.setManualAdbPath(result.adbPath);
             settings_.setValue(QStringLiteral("adb/mode"), QStringLiteral("manual"));
-            settings_.setValue(QStringLiteral("adb/path"), result.second);
+            settings_.setValue(QStringLiteral("adb/path"), result.adbPath);
         } else {
             backend_.setManualAdbPath(QString());
-            backend_.setPlayer(selectedPlayerKey());
             settings_.setValue(QStringLiteral("adb/mode"), QStringLiteral("auto"));
             settings_.remove(QStringLiteral("adb/path"));
         }
+        playerKey_ = result.playerKey;
+        deviceEndpoint_ = result.endpoint;
+        backend_.setPlayer(playerKey_);
+        settings_.setValue(QStringLiteral("player/type"), playerKey_);
+        settings_.setValue(QStringLiteral("player/endpoint"), deviceEndpoint_);
         updateAdbStatus();
-        refreshDevices(true);
-        writeLog(KR("[INFO] ADB 설정: ") + backend_.adbStatus());
+        writeLog(KR("[INFO] 앱플 / ADB 설정: %1 / %2 (%3)")
+                     .arg(AdbBackend::playerLabel(playerKey_), deviceEndpoint_.isEmpty() ? KR("(미지정)") : deviceEndpoint_,
+                          backend_.adbStatus()));
     } catch (const std::exception& exc) {
-        QMessageBox::critical(this, KR("ADB 설정"), exceptionText(exc));
+        QMessageBox::critical(this, KR("앱플 / ADB 설정"), exceptionText(exc));
     }
 }
 
@@ -581,7 +576,6 @@ bool MainWindow::chooseProjectFile() {
     projectFolder_ = QFileInfo(projectPath_).absolutePath();
     QDir().mkpath(projectFolder_);
     settings_.setValue(QStringLiteral("project/last_folder"), projectFolder_);
-    updateProjectLabel();
     return true;
 }
 
@@ -610,12 +604,13 @@ void MainWindow::newMacro() {
         if (answer != QMessageBox::Yes) {
             projectPath_ = previousPath;
             projectFolder_ = previousFolder;
-            updateProjectLabel();
             return;
         }
     }
+    propertySaveTimer_->stop();
     sequenceList_->clear();
     alwaysList_->clear();
+    projectResolution_ = QSize();
     startStepEdit_->setText(QStringLiteral("1"));
     loadProperties();
     setWindowTitle(QStringLiteral("1P Image Macro - ") + QFileInfo(projectPath_).fileName());
@@ -668,17 +663,14 @@ void MainWindow::localizeAllImages() {
             if (!localized.isEmpty() && localized != m.imagePath) {
                 m.imagePath = localized;
                 MacroTreeWidget::setItemMacro(item, m);
-                if (QFileInfo::exists(localized)) {
-                    const QPixmap pix = QPixmap(localized).scaled(52, 36, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                    item->setIcon(MacroTreeWidget::NAME_COL, QIcon(pix));
-                    item->setToolTip(MacroTreeWidget::NAME_COL, localized);
-                }
+                lst->updateItemIcon(item, m);
             }
         }
     }
 }
 
 MacroProject MainWindow::buildProject() {
+    flushPendingPropertySave();
     normalizeStartStepInput();
     MacroProject p;
     p.name = projectPath_.isEmpty() ? KR("프로젝트") : QFileInfo(projectPath_).completeBaseName();
@@ -688,6 +680,7 @@ MacroProject MainWindow::buildProject() {
     p.playerType = selectedPlayerKey();
     p.scanDelayMs = 250;
     p.startStep = startStep();
+    p.captureResolution = projectResolution_;
     p.sequenceLayout = sequenceList_->layoutData();
     p.alwaysLayout = alwaysList_->layoutData();
     return p;
@@ -713,6 +706,7 @@ QJsonObject MainWindow::projectJsonForSave() {
 }
 
 void MainWindow::saveProject(bool silent) {
+    flushPendingPropertySave();
     if (!ensureProjectFolder()) return;
     localizeAllImages();
     QFile f(projectPath_);
@@ -723,7 +717,6 @@ void MainWindow::saveProject(bool silent) {
     f.write(QJsonDocument(projectJsonForSave()).toJson(QJsonDocument::Indented));
     f.close();
     settings_.setValue(QStringLiteral("project/last_folder"), projectFolder_);
-    updateProjectLabel();
     setWindowTitle(QStringLiteral("1P Image Macro - ") + QFileInfo(projectPath_).fileName());
     if (!silent) statusBar()->showMessage(KR("저장됨: ") + projectPath_, 3000);
 }
@@ -760,32 +753,25 @@ void MainWindow::loadProject() {
     absolutize(project.sequence);
     absolutize(project.always);
 
-    QHash<QString, QString> nameLookup, legacyLookup;
+    QHash<QString, QString> nameLookup;
     for (const MacroItem& m : project.sequence)
         if (!m.name.trimmed().isEmpty()) nameLookup.insert(m.name.trimmed().toLower(), m.name);
-    for (const MacroItem& t : project.sequence) {
-        if (t.imagePath.isEmpty()) continue;
-        const QFileInfo fi(t.imagePath);
-        if (!fi.fileName().isEmpty()) legacyLookup.insert(fi.fileName().toLower(), t.name);
-        if (!fi.completeBaseName().isEmpty()) legacyLookup.insert(fi.completeBaseName().toLower(), t.name);
-    }
     auto normalizeTarget = [&](const QString& value) -> QString {
         const QString target = value.trimmed();
         if (target.isEmpty()) return QString();
         const QString key = target.toLower();
-        if (nameLookup.contains(key)) return nameLookup.value(key);
-        if (legacyLookup.contains(key)) return legacyLookup.value(key);
-        return target;
+        return nameLookup.contains(key) ? nameLookup.value(key) : target;
     };
     for (MacroItem& m : project.sequence) {
         m.targetItem = normalizeTarget(m.targetItem);
         m.failureTargetItem = normalizeTarget(m.failureTargetItem);
     }
 
+    propertySaveTimer_->stop();
     projectFolder_ = folder.absolutePath();
     projectPath_ = QFileInfo(path).absoluteFilePath();
+    projectResolution_ = project.captureResolution;
     settings_.setValue(QStringLiteral("project/last_folder"), projectFolder_);
-    updateProjectLabel();
 
     sequenceList_->loadMacros(project.sequence, project.sequenceLayout);
     alwaysList_->loadMacros(project.always, project.alwaysLayout);
@@ -796,7 +782,6 @@ void MainWindow::loadProject() {
     backend_.setPlayer(playerKey_);
     settings_.setValue(QStringLiteral("player/type"), playerKey_);
     settings_.setValue(QStringLiteral("player/endpoint"), deviceEndpoint_);
-    refreshDevices(true);
     setWindowTitle(QStringLiteral("1P Image Macro - ") + QFileInfo(projectPath_).fileName());
     loadProperties();
     statusBar()->showMessage(KR("불러옴: ") + projectPath_, 3000);
@@ -812,6 +797,23 @@ void MainWindow::captureIntoList(MacroTreeWidget* target) {
         QMessageBox::warning(this, KR("화면 캡처"), KR("먼저 ADB 디바이스에 연결하세요.\n\n") + exceptionText(exc));
         return;
     }
+
+    const QSize currentRes(screen.cols, screen.rows);
+    if (!projectResolution_.isValid()) {
+        projectResolution_ = currentRes;
+    } else if (projectResolution_ != currentRes) {
+        const auto ans = QMessageBox::question(
+            this, KR("해상도 변경 감지"),
+            KR("현재 화면 해상도(%1x%2)가 기존 프로젝트 해상도(%3x%4)와 다릅니다.\n"
+               "새 해상도를 프로젝트 기준 해상도로 갱신할까요?")
+                .arg(currentRes.width())
+                .arg(currentRes.height())
+                .arg(projectResolution_.width())
+                .arg(projectResolution_.height()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (ans == QMessageBox::Yes) projectResolution_ = currentRes;
+    }
+
     RegionDialog dialog(screen, KR("부분 이미지 캡처"), this);
     if (dialog.exec() != QDialog::Accepted || !dialog.resultRect) return;
     cv::Rect cvRect(dialog.resultRect->x(), dialog.resultRect->y(), dialog.resultRect->width(), dialog.resultRect->height());
@@ -911,7 +913,20 @@ QString MainWindow::formatDecimal(double value) {
     return text.isEmpty() ? QStringLiteral("0") : text;
 }
 
+void MainWindow::scheduleSaveProperties() {
+    if (updatingProperties_) return;
+    propertySaveTimer_->start();
+}
+
+void MainWindow::flushPendingPropertySave() {
+    if (propertySaveTimer_->isActive()) {
+        propertySaveTimer_->stop();
+        saveProperties();
+    }
+}
+
 void MainWindow::loadProperties() {
+    propertySaveTimer_->stop();
     const CurrentMacro cur = currentMacroAndList();
     updatingProperties_ = true;
     if (!cur.macro) {
@@ -977,6 +992,7 @@ void MainWindow::setPropertyEnabled(bool enabled, bool image, bool sequence) {
 }
 
 void MainWindow::saveThresholdText() {
+    propertySaveTimer_->stop();
     if (updatingProperties_) return;
     const CurrentMacro cur = currentMacroAndList();
     if (!cur.macro) return;
@@ -991,6 +1007,7 @@ void MainWindow::saveThresholdText() {
 }
 
 void MainWindow::saveRoiText() {
+    propertySaveTimer_->stop();
     if (updatingProperties_) return;
     CurrentMacro cur = currentMacroAndList();
     if (!cur.macro || !cur.list || cur.macro->itemType != QLatin1String("image")) return;
@@ -1010,6 +1027,7 @@ void MainWindow::saveRoiText() {
 }
 
 void MainWindow::saveProperties() {
+    propertySaveTimer_->stop();
     if (updatingProperties_) return;
     CurrentMacro cur = currentMacroAndList();
     if (!cur.macro || !cur.list) return;
@@ -1243,7 +1261,37 @@ void MainWindow::startMacro() {
             return;
         }
     }
+
     const MacroProject project = buildProject();
+
+    // 캡처 당시 해상도와 현재 디바이스 해상도가 다르면 경고
+    if (project.captureResolution.isValid() && project.captureResolution.width() > 0 && project.captureResolution.height() > 0) {
+        try {
+            const cv::Mat probe = backend_.screencap();
+            const QSize currentRes(probe.cols, probe.rows);
+            if (currentRes.isValid() && currentRes != project.captureResolution) {
+                const QString warnMsg = KR("현재 디바이스 해상도(%1x%2)가 캡처 당시 해상도(%3x%4)와 다릅니다.\n"
+                                           "ROI(검색 범위)와 클릭 좌표가 어긋날 수 있습니다.\n\n"
+                                           "그래도 실행할까요?")
+                                            .arg(currentRes.width())
+                                            .arg(currentRes.height())
+                                            .arg(project.captureResolution.width())
+                                            .arg(project.captureResolution.height());
+                writeLog(KR("[WARN] 해상도 불일치: 현재 %1x%2 / 캡처 당시 %3x%4")
+                             .arg(currentRes.width())
+                             .arg(currentRes.height())
+                             .arg(project.captureResolution.width())
+                             .arg(project.captureResolution.height()));
+                const auto answer = QMessageBox::warning(this, KR("해상도 불일치 경고"), warnMsg,
+                                                         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                if (answer != QMessageBox::Yes) return;
+            }
+        } catch (const std::exception& exc) {
+            QMessageBox::warning(this, KR("실행"), KR("화면 확인에 실패했습니다.\n\n") + exceptionText(exc));
+            return;
+        }
+    }
+
     const int resolvedStartStep = sequenceList_->sequenceIndexForStep(project.startStep) + 1;
     writeLog(KR("[INFO] 단일 활성 리스트 %1단계부터 시작").arg(project.startStep));
     auto* eng = new MacroEngineThread(&backend_, project.sequence, project.always, project.scanDelayMs, resolvedStartStep, this);
@@ -1309,6 +1357,11 @@ void MainWindow::showHelp() {
 
 void MainWindow::writeLog(const QString& text) {
     logWindow_->append(text);
+    const bool isRetryNotice = text.startsWith(QStringLiteral("[SINGLE] ")) && text.contains(KR("ms 후 재시도 "));
+    if (isRetryNotice && text.endsWith(KR("/계속 시도"))) {
+        statusBar()->clearMessage();
+        return;
+    }
     statusBar()->showMessage(text, 2500);
 }
 

@@ -6,16 +6,25 @@
 #include "Theme.h"
 
 #include <QAction>
+#include <QDateTime>
 #include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFileInfo>
 #include <QHash>
-#include <QSet>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPixmap>
+#include <QSet>
+
+namespace {
+QHash<QString, QIcon>& iconCache() {
+    static QHash<QString, QIcon> cache;
+    return cache;
+}
+}  // namespace
 
 MacroItem MacroTreeWidget::itemMacro(const QTreeWidgetItem* item) {
     const QVariant v = item->data(NAME_COL, ROLE_DATA);
@@ -210,23 +219,38 @@ void MacroTreeWidget::applyItemCheckboxPolicy(QTreeWidgetItem* item, bool enable
     }
 }
 
-void MacroTreeWidget::setImageIcon(QTreeWidgetItem* item, const MacroItem& macro) {
-    if (macro.itemType == QLatin1String("image") && !macro.imagePath.isEmpty() && QFileInfo::exists(macro.imagePath)) {
-        const QPixmap pix = QPixmap(macro.imagePath).scaled(52, 36, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        item->setIcon(NAME_COL, QIcon(pix));
-        item->setToolTip(NAME_COL, macro.imagePath);
-    } else {
-        item->setIcon(NAME_COL, Theme::playIcon());
-        item->setToolTip(NAME_COL, KR("이미지 검사 없이 차례가 오면 즉시 액션을 실행합니다."));
+void MacroTreeWidget::updateItemIcon(QTreeWidgetItem* item, const MacroItem& macro) {
+    if (!item) return;
+    if (macro.itemType == QLatin1String("image") && !macro.imagePath.isEmpty()) {
+        const QFileInfo fi(macro.imagePath);
+        if (fi.isFile()) {
+            const QString key = QStringLiteral("%1|%2").arg(fi.absoluteFilePath()).arg(fi.lastModified().toMSecsSinceEpoch());
+            if (item->data(NAME_COL, ICON_KEY_ROLE).toString() == key) return;
+            auto& cache = iconCache();
+            auto it = cache.constFind(key);
+            if (it == cache.constEnd()) {
+                const QPixmap pix = QPixmap(macro.imagePath).scaled(52, 36, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                it = cache.insert(key, QIcon(pix));
+            }
+            item->setIcon(NAME_COL, it.value());
+            item->setToolTip(NAME_COL, macro.imagePath);
+            item->setData(NAME_COL, ICON_KEY_ROLE, key);
+            return;
+        }
     }
+    static const QString kPlayKey = QStringLiteral("__play__");
+    if (item->data(NAME_COL, ICON_KEY_ROLE).toString() == kPlayKey) return;
+    item->setIcon(NAME_COL, Theme::playIcon());
+    item->setToolTip(NAME_COL, KR("이미지 검사 없이 차례가 오면 즉시 액션을 실행합니다."));
+    item->setData(NAME_COL, ICON_KEY_ROLE, kPlayKey);
 }
 
 QTreeWidgetItem* MacroTreeWidget::makeMacroItem(MacroItem macro) {
-    if (listKind == QLatin1String("sequence")) macro.enabled = true;
+    sanitizeForList(macro);
     auto* item = new QTreeWidgetItem(QStringList{QString(), macro.name});
     applyItemCheckboxPolicy(item, macro.enabled);
     setItemMacro(item, macro);
-    setImageIcon(item, macro);
+    updateItemIcon(item, macro);
     item->setSizeHint(NAME_COL, QSize(120, 46));
     return item;
 }
@@ -234,6 +258,7 @@ QTreeWidgetItem* MacroTreeWidget::makeMacroItem(MacroItem macro) {
 QTreeWidgetItem* MacroTreeWidget::addMacro(MacroItem macro, const QString* folder) {
     macro.name = uniqueMacroName(macro.name);
     const QString folderName = (folder ? *folder : macro.folder).trimmed();
+    macro.folder = folderName;
     QTreeWidgetItem* item = makeMacroItem(macro);
     if (!folderName.isEmpty()) {
         QTreeWidgetItem* folderItem = findFolder(folderName);
@@ -253,7 +278,7 @@ bool MacroTreeWidget::readItemEnabled(const QTreeWidgetItem* item) const {
     return item->checkState(NAME_COL) == Qt::Checked;
 }
 
-// 리스트 성격(단일 활성 / 전체 순환)에 맞게 성공·실패 후 처리 값을 정리한다.
+// 리스트 성격(단일 활성 / 전체 순환)에 맞게 성공·실패 후 처리 및 활성 상태를 정리한다.
 void MacroTreeWidget::sanitizeForList(MacroItem& m) const {
     if (listKind == QLatin1String("always")) {
         if (m.afterRun != QLatin1String("none") && m.afterRun != QLatin1String("enable_target_image") &&
@@ -263,6 +288,41 @@ void MacroTreeWidget::sanitizeForList(MacroItem& m) const {
         }
         m.failureAfterRun = QStringLiteral("none");
         m.failureTargetItem.clear();
+    } else if (listKind == QLatin1String("sequence")) {
+        m.enabled = true;
+        if (m.afterRun != QLatin1String("next_step") && m.afterRun != QLatin1String("target_image")) {
+            m.afterRun = QStringLiteral("next_step");
+            m.targetItem.clear();
+        }
+        if (m.failureAfterRun != QLatin1String("next_step") && m.failureAfterRun != QLatin1String("target_image")) {
+            m.failureAfterRun = QStringLiteral("next_step");
+            m.failureTargetItem.clear();
+        }
+    }
+}
+
+void MacroTreeWidget::syncFolderMetadata() {
+    for (int i = 0; i < topLevelItemCount(); ++i) {
+        QTreeWidgetItem* top = topLevelItem(i);
+        if (isFolder(top)) {
+            const QString folderName = top->text(NAME_COL);
+            const bool folderEn = top->checkState(NAME_COL) == Qt::Checked;
+            for (int j = 0; j < top->childCount(); ++j) {
+                QTreeWidgetItem* child = top->child(j);
+                if (!child->data(NAME_COL, ROLE_DATA).isValid()) continue;
+                MacroItem m = itemMacro(child);
+                m.folder = folderName;
+                m.folderEnabled = folderEn;
+                sanitizeForList(m);
+                setItemMacro(child, m);
+            }
+        } else if (top->data(NAME_COL, ROLE_DATA).isValid()) {
+            MacroItem m = itemMacro(top);
+            m.folder.clear();
+            m.folderEnabled = true;
+            sanitizeForList(m);
+            setItemMacro(top, m);
+        }
     }
 }
 
@@ -327,21 +387,8 @@ QJsonArray MacroTreeWidget::layoutData() const {
 void MacroTreeWidget::loadMacros(QList<MacroItem> macrosIn, const QJsonArray& layout) {
     const bool old = blockSignals(true);
     clear();
-    for (MacroItem& m : macrosIn) {
-        if (listKind == QLatin1String("always")) {
-            sanitizeForList(m);
-        } else {
-            m.enabled = true;
-            if (m.afterRun != QLatin1String("next_step") && m.afterRun != QLatin1String("target_image")) {
-                m.afterRun = QStringLiteral("next_step");
-                m.targetItem.clear();
-            }
-            if (m.failureAfterRun != QLatin1String("next_step") && m.failureAfterRun != QLatin1String("target_image")) {
-                m.failureAfterRun = QStringLiteral("next_step");
-                m.failureTargetItem.clear();
-            }
-        }
-    }
+    for (MacroItem& m : macrosIn) sanitizeForList(m);
+
     QHash<QString, int> byId;
     for (int i = 0; i < macrosIn.size(); ++i) byId.insert(macrosIn[i].id, i);
     QSet<QString> used;
@@ -349,7 +396,6 @@ void MacroTreeWidget::loadMacros(QList<MacroItem> macrosIn, const QJsonArray& la
     auto makeItem = [&](const MacroItem& m) {
         QTreeWidgetItem* it = makeMacroItem(m);
         it->setText(NAME_COL, m.name);
-        setItemMacro(it, m);
         return it;
     };
 
@@ -398,6 +444,10 @@ void MacroTreeWidget::loadMacros(QList<MacroItem> macrosIn, const QJsonArray& la
 
 bool MacroTreeWidget::selectMacroById(const QString& id) {
     if (id.isEmpty()) return false;
+    QTreeWidgetItem* cur = currentItem();
+    if (cur && !isFolder(cur) && cur->data(NAME_COL, ROLE_DATA).isValid() && itemMacro(cur).id == id) {
+        return true;
+    }
     for (QTreeWidgetItem* item : macroItems()) {
         if (itemMacro(item).id == id) {
             if (QTreeWidgetItem* parent = item->parent()) parent->setExpanded(true);
@@ -459,17 +509,14 @@ std::optional<MacroItem> MacroTreeWidget::currentMacro() const {
 void MacroTreeWidget::updateCurrentMacro(MacroItem macro) {
     QTreeWidgetItem* item = currentItem();
     if (!item || isFolder(item)) return;
-    if (listKind == QLatin1String("sequence")) macro.enabled = true;
+    sanitizeForList(macro);
 
     {
-        // 아이콘/툴팁 변경도 itemChanged 를 발생시키므로 전부 차단 구간 안에서 처리한다.
-        // (그렇지 않으면 속성 패널이 통째로 다시 로드되면서 값을 바꾸는 중인 콤보박스를 비워 버린다)
         const QSignalBlocker blocker(this);
         setItemMacro(item, macro);
         if (item->text(NAME_COL) != macro.name) item->setText(NAME_COL, macro.name);
         applyItemCheckboxPolicy(item, macro.enabled);
-        if (macro.itemType == QLatin1String("image") && !macro.imagePath.isEmpty() && QFileInfo::exists(macro.imagePath))
-            setImageIcon(item, macro);
+        updateItemIcon(item, macro);
     }
     renumberRows();
     emit macrosChanged();
@@ -480,21 +527,8 @@ void MacroTreeWidget::normalizeCompletionForList() {
     for (QTreeWidgetItem* item : macroItems()) {
         if (!item->data(NAME_COL, ROLE_DATA).isValid()) continue;
         MacroItem m = itemMacro(item);
-        if (listKind == QLatin1String("always")) {
-            sanitizeForList(m);
-            applyItemCheckboxPolicy(item, m.enabled);
-        } else {
-            m.enabled = true;
-            if (m.afterRun != QLatin1String("next_step") && m.afterRun != QLatin1String("target_image")) {
-                m.afterRun = QStringLiteral("next_step");
-                m.targetItem.clear();
-            }
-            if (m.failureAfterRun != QLatin1String("next_step") && m.failureAfterRun != QLatin1String("target_image")) {
-                m.failureAfterRun = QStringLiteral("next_step");
-                m.failureTargetItem.clear();
-            }
-            applyItemCheckboxPolicy(item, true);
-        }
+        sanitizeForList(m);
+        applyItemCheckboxPolicy(item, m.enabled);
         setItemMacro(item, m);
     }
     blockSignals(old);
@@ -503,39 +537,123 @@ void MacroTreeWidget::normalizeCompletionForList() {
 // ---------------------------------------------------------------- 드래그 / 키 / 편집
 void MacroTreeWidget::dropEvent(QDropEvent* event) {
     MacroTreeWidget* source = qobject_cast<MacroTreeWidget*>(event->source());
-    QTreeWidget::dropEvent(event);
     if (source && source != this) {
-        QTreeWidgetItem* moved = currentItem();
-        if (moved && !isFolder(moved) && moved->data(NAME_COL, ROLE_DATA).isValid()) {
-            MacroItem m = itemMacro(moved);
-            if (listKind == QLatin1String("always")) {
-                m.afterRun = QStringLiteral("none");
-                m.targetItem.clear();
-                m.failureAfterRun = QStringLiteral("none");
-                m.failureTargetItem.clear();
-            } else if (listKind == QLatin1String("sequence")) {
-                m.enabled = true;
-                m.afterRun = QStringLiteral("next_step");
-                m.targetItem.clear();
-                m.failureAfterRun = QStringLiteral("next_step");
-                m.failureTargetItem.clear();
-            }
-            QTreeWidgetItem* parent = moved->parent();
-            m.folder = (parent && isFolder(parent)) ? parent->text(NAME_COL) : QString();
-            setItemMacro(moved, m);
+        // 다른 트리에서 옮길 때 QTreeWidget MIME 직렬화는 사용자 정의 QVariant(ROLE_DATA)를 소실하므로
+        // 원본 항목의 MacroItem 데이터를 직접 복사해 새 항목을 생성합니다.
+        QTreeWidgetItem* dragged = source->currentItem();
+        if (!dragged) {
+            event->ignore();
+            return;
         }
-        normalizeCompletionForList();
+
+        QTreeWidgetItem* targetItem = itemAt(event->position().toPoint());
+        const DropIndicatorPosition dropPos = dropIndicatorPosition();
+        QTreeWidgetItem* parentFolder = nullptr;
+        int insertIndex = topLevelItemCount();
+
+        if (targetItem) {
+            if (isFolder(targetItem)) {
+                if (dropPos == QAbstractItemView::OnItem) {
+                    parentFolder = targetItem;
+                    insertIndex = targetItem->childCount();
+                } else if (dropPos == QAbstractItemView::AboveItem) {
+                    insertIndex = indexOfTopLevelItem(targetItem);
+                } else if (targetItem->isExpanded() && targetItem->childCount() > 0) {
+                    parentFolder = targetItem;
+                    insertIndex = 0;
+                } else {
+                    insertIndex = indexOfTopLevelItem(targetItem) + 1;
+                }
+            } else {
+                QTreeWidgetItem* p = targetItem->parent();
+                if (p && isFolder(p)) {
+                    parentFolder = p;
+                    const int idx = p->indexOfChild(targetItem);
+                    insertIndex = (dropPos == QAbstractItemView::BelowItem) ? idx + 1 : idx;
+                } else {
+                    const int idx = indexOfTopLevelItem(targetItem);
+                    insertIndex = (dropPos == QAbstractItemView::BelowItem) ? idx + 1 : idx;
+                }
+            }
+        }
+
+        QTreeWidgetItem* createdItem = nullptr;
+        {
+            const QSignalBlocker blocker(this);
+            if (isFolder(dragged)) {
+                if (parentFolder) {
+                    insertIndex = indexOfTopLevelItem(parentFolder) + 1;
+                    parentFolder = nullptr;
+                }
+                const QString folderName = dragged->text(NAME_COL).trimmed().isEmpty() ? KR("폴더") : dragged->text(NAME_COL).trimmed();
+                const bool folderEnabled = dragged->checkState(NAME_COL) == Qt::Checked;
+                QTreeWidgetItem* newFolder = makeFolderItem(folderName, folderEnabled);
+                insertTopLevelItem(qBound(0, insertIndex, topLevelItemCount()), newFolder);
+                for (int j = 0; j < dragged->childCount(); ++j) {
+                    QTreeWidgetItem* ch = dragged->child(j);
+                    if (!ch->data(NAME_COL, ROLE_DATA).isValid()) continue;
+                    MacroItem cm = itemMacro(ch);
+                    const QString chName = ch->text(NAME_COL).trimmed();
+                    if (!chName.isEmpty()) cm.name = chName;
+                    cm.folder = folderName;
+                    cm.folderEnabled = folderEnabled;
+                    sanitizeForList(cm);
+                    newFolder->addChild(makeMacroItem(cm));
+                }
+                newFolder->setExpanded(true);
+                createdItem = newFolder;
+            } else {
+                MacroItem m = itemMacro(dragged);
+                const QString draggedName = dragged->text(NAME_COL).trimmed();
+                if (!draggedName.isEmpty()) m.name = draggedName;
+                if (m.name.isEmpty()) m.name = KR("빈 작업");
+                m.folder = parentFolder ? parentFolder->text(NAME_COL) : QString();
+                m.folderEnabled = parentFolder ? (parentFolder->checkState(NAME_COL) == Qt::Checked) : true;
+                sanitizeForList(m);
+                QTreeWidgetItem* newItem = makeMacroItem(m);
+                if (parentFolder) {
+                    parentFolder->insertChild(qBound(0, insertIndex, parentFolder->childCount()), newItem);
+                    parentFolder->setExpanded(true);
+                } else {
+                    insertTopLevelItem(qBound(0, insertIndex, topLevelItemCount()), newItem);
+                }
+                createdItem = newItem;
+            }
+        }
+
+        {
+            const QSignalBlocker srcBlocker(source);
+            if (QTreeWidgetItem* srcParent = dragged->parent()) {
+                delete srcParent->takeChild(srcParent->indexOfChild(dragged));
+            } else {
+                const int srcIdx = source->indexOfTopLevelItem(dragged);
+                if (srcIdx >= 0) delete source->takeTopLevelItem(srcIdx);
+            }
+        }
+
+        event->setDropAction(Qt::MoveAction);
+        event->accept();
+
+        if (createdItem) {
+            setCurrentItem(createdItem);
+            createdItem->setSelected(true);
+        }
+        renumberRows();
+        emit macrosChanged();
+        emit currentMacroChanged();
+
+        source->renumberRows();
+        emit source->macrosChanged();
+        emit source->currentMacroChanged();
+        return;
     }
+
+    QTreeWidget::dropEvent(event);
+    syncFolderMetadata();
     expandAll();
     renumberRows();
     emit macrosChanged();
     emit currentMacroChanged();
-    if (source && source != this) {
-        source->normalizeCompletionForList();
-        source->renumberRows();
-        emit source->macrosChanged();
-        emit source->currentMacroChanged();
-    }
 }
 
 void MacroTreeWidget::renameItem(QTreeWidgetItem* item) {
@@ -575,11 +693,13 @@ void MacroTreeWidget::onItemChanged(QTreeWidgetItem* item, int column) {
             item->setText(NAME_COL, finalName);
             blockSignals(old);
         }
+        const bool folderEn = item->checkState(NAME_COL) == Qt::Checked;
         for (int j = 0; j < item->childCount(); ++j) {
             QTreeWidgetItem* child = item->child(j);
             if (!child->data(NAME_COL, ROLE_DATA).isValid()) continue;
             MacroItem m = itemMacro(child);
             m.folder = finalName;
+            m.folderEnabled = folderEn;
             setItemMacro(child, m);
         }
         emit macrosChanged();

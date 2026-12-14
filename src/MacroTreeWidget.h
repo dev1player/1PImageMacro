@@ -11,6 +11,7 @@ class MacroTreeWidget : public QTreeWidget {
     Q_OBJECT
 public:
     static constexpr int FOLDER_ROLE = Qt::UserRole + 2;
+    static constexpr int ICON_KEY_ROLE = Qt::UserRole + 3;
     static constexpr int ROW_COL = 0;
     static constexpr int NAME_COL = 1;
 
@@ -42,6 +43,7 @@ public:
     std::optional<MacroItem> currentMacro() const;
     void updateCurrentMacro(MacroItem macro);
     void normalizeCompletionForList();
+    void updateItemIcon(QTreeWidgetItem* item, const MacroItem& macro);
 
     static MacroItem itemMacro(const QTreeWidgetItem* item);
     static void setItemMacro(QTreeWidgetItem* item, const MacroItem& macro);
@@ -61,7 +63,7 @@ private:
     QTreeWidgetItem* makeFolderItem(const QString& name, bool enabled);
     bool readItemEnabled(const QTreeWidgetItem* item) const;
     void sanitizeForList(MacroItem& m) const;
-    void setImageIcon(QTreeWidgetItem* item, const MacroItem& macro);
+    void syncFolderMetadata();
     void renameItem(QTreeWidgetItem* item);
     void onItemChanged(QTreeWidgetItem* item, int column);
     void onDoubleClicked(QTreeWidgetItem* item);

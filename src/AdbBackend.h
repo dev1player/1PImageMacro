@@ -1,9 +1,9 @@
 #pragma once
+#include <QList>
 #include <QMutex>
 #include <QPair>
 #include <QString>
 #include <QStringList>
-#include <QList>
 #include <stdexcept>
 #include <opencv2/core.hpp>
 
@@ -17,7 +17,7 @@ public:
 //  - adb.exe 는 "서버 시작(start-server)" 에만 사용하고,
 //  - 이후 통신은 ADB 서버(127.0.0.1:5037)와 QTcpSocket 으로 직접 주고받습니다 (프로세스 생성 비용 없음).
 // 자동 모드의 ADB 탐색 순서:
-//   1) 프로그램 옆 tools/adb/adb.exe  2) 실행 중인 앱플레이어 폴더  3) 일반 설치 폴더  4) PATH
+//   1) 직접 지정  2) 프로그램 옆 tools/adb/adb.exe  3) PATH
 class AdbBackend {
 public:
     explicit AdbBackend(const QString& adbPath = QString(), const QString& host = QStringLiteral("127.0.0.1"), int port = 5037);
@@ -30,7 +30,7 @@ public:
     // ----- ADB 탐색 -----
     void setPlayer(const QString& playerKey);
     void setManualAdbPath(const QString& path);   // 빈 문자열 = 자동 모드
-    QList<QPair<QString, QString>> findAdbCandidates(const QString& playerKey = QString());   // (path, source)
+    QList<QPair<QString, QString>> findAdbCandidates() const;   // (path, source)
     QString resolveAdbPath(bool force = false);
     QString adbStatus() const;
 
@@ -54,12 +54,7 @@ public:
     QString playerKey = QStringLiteral("auto");
 
 private:
-    QString appRoot() const;
     QStringList bundledAdbCandidates() const;
-    QList<QPair<QString, QString>> powershellProcessPaths() const;   // (name, path)
-    QStringList runningPlayerDirs(const QString& key) const;
-    QStringList commonInstallDirs(const QString& key) const;
-    QStringList searchAdbUnder(const QString& root, int maxDepth = 4) const;
 
     void startServer();
     QByteArray hostQuery(const QString& command);

@@ -39,22 +39,22 @@ private:
     MatchResult matchTemplateFor(const cv::Mat& screen, const MacroItem& item);
     void sleepInterruptible(int ms);
 
+    bool hasActiveAlways() const;
     int nextEnabledSequenceIndex() const;                         // -1 = 없음
-    int nearestEnabledBelow(int currentIdx, bool imageOnly = false) const;
+    int nearestEnabledBelow(int currentIdx) const;
     int resolveSequenceTarget(const QString& target) const;
-    void setSequenceItemEnabled(MacroItem& item, bool enabled);
     void setTargetsEnabledByNames(const QStringList& names, bool enabled);
     void applyAlwaysAfterRun(const MacroItem& item);
-    void moveToNext(int idx, bool imageOnly = false);
+    void moveToNext(int idx);
     bool moveToTargetImage(const QString& targetItem);
-    void applyProcessing(int idx, MacroItem& item, const QString& mode, const QString& targetItem, const QString& label);
-    void applyAfterRun(int idx, MacroItem& item);
-    void applyFailureRun(int idx, MacroItem& item);
+    void applyProcessing(int idx, const MacroItem& item, const QString& mode, const QString& targetItem);
+    void applyAfterRun(int idx, const MacroItem& item);
+    void applyFailureRun(int idx, const MacroItem& item);
 
     void resetRetryState();
     void prepareRetryState(const MacroItem& item);
     bool retryReady(const MacroItem& item);
-    void handleSequenceMiss(int idx, MacroItem& item, double similarity);
+    void handleSequenceMiss(int idx, const MacroItem& item, double similarity);
 
     void executeAction(const MacroAction& action, const std::optional<QPoint>& center);
     bool executeItem(const QString& listName, const MacroItem& item, double similarity, const std::optional<QPoint>& center);
@@ -67,6 +67,7 @@ private:
     std::atomic<bool> paused_{false};
     int seqIndex_ = 0;
     bool sequenceHalted_ = false;
+    QString lastNotifiedStepId_;
     QString retryItemId_;
     int retryFailureCount_ = 0;
     qint64 retryDueAtMs_ = 0;
