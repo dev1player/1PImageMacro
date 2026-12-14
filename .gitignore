@@ -1,0 +1,29 @@
+﻿# Local build output and packaged binaries
+/out/
+/build/
+/cmake-build-*/
+/dist/
+
+# Downloaded vcpkg dependencies and machine-specific CMake settings
+/vcpkg_installed/
+/CMakeUserPresets.json
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+
+# IDE and local user files
+/.vs/
+/.idea/
+*.user
+*.suo
+*.VC.db
+*.VC.VC.opendb
+
+# Logs and Python cache
+*.log
+__pycache__/
+*.py[cod]
+
+# Local macro data
+/매크로/
