@@ -1,7 +1,6 @@
 # 1P Image Macro
 
 - 뮤뮤플레이어 같은 앱플레이어와 연동해 이미지를 인식하여 반복작업을 수행하는 프로그램입니다.
-- 추석날 만들어서 chuseok image macro = 1P Image Macro 입니다.
 <br></br>
 
 
