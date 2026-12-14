@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="help.txt">resources/help.txt</file>
+    <file alias="app_icon.png">resources/1pim_icon.png</file>
+  </qresource>
+</RCC>

@@ -1,0 +1,62 @@
+#pragma once
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QList>
+#include <QMetaType>
+#include <QRect>
+#include <QString>
+#include <QStringList>
+#include <optional>
+
+// 매크로 액션 1개 (type + params). 기존 .imacro(JSON) 포맷과 호환됩니다.
+struct MacroAction {
+    QString type = QStringLiteral("wait");
+    QJsonObject params;
+
+    MacroAction() = default;
+    MacroAction(const QString& t, const QJsonObject& p = QJsonObject()) : type(t), params(p) {}
+    QJsonObject toJson() const;
+    static MacroAction fromJson(const QJsonObject& d);
+};
+
+struct MacroItem {
+    QString name;
+    QString itemType = QStringLiteral("image");  // image | empty
+    QString imagePath;
+    bool enabled = true;
+    double threshold = 0.85;
+    std::optional<QRect> roi;                    // x, y, w, h / 없음 = 전체 화면
+    QList<MacroAction> actions;
+    QString afterRun = QStringLiteral("next_step");   // 성공 후 처리
+    QString targetItem;                               // 단일 대상 또는 쉼표(,) 구분 다중 대상
+    QString failureAfterRun = QStringLiteral("next_step");
+    QString failureTargetItem;
+    int retryIntervalMs = 1000;
+    int maxRetries = -1;
+    QString folder;
+    bool folderEnabled = true;
+    QString id;
+
+    MacroItem();
+    QStringList targetItemsList() const;
+    QJsonObject toJson() const;
+    static MacroItem fromJson(const QJsonObject& d);
+    static QString newId();
+};
+Q_DECLARE_METATYPE(MacroItem)
+Q_DECLARE_METATYPE(MacroAction)
+
+struct MacroProject {
+    QString name = QStringLiteral("새 프로젝트");
+    QList<MacroItem> sequence;
+    QList<MacroItem> always;
+    QString adbEndpoint = QStringLiteral("127.0.0.1:5555");
+    QString playerType = QStringLiteral("auto");
+    int scanDelayMs = 250;
+    int startStep = 1;
+    QJsonArray sequenceLayout;
+    QJsonArray alwaysLayout;
+
+    QJsonObject toJson() const;
+    static MacroProject fromJson(const QJsonObject& d);
+};

@@ -1,0 +1,849 @@
+#include "Dialogs.h"
+
+#include "ActionListWidget.h"
+#include "Common.h"
+#include "ImageIO.h"
+
+#include <QCompleter>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QIntValidator>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPixmap>
+#include <QSet>
+#include <QJsonArray>
+#include <QScrollArea>
+#include <QShowEvent>
+#include <QVBoxLayout>
+
+// ---------------------------------------------------------------- FitDialog / LogWindow
+void FitDialog::showEvent(QShowEvent* event) {
+    if (!fitDone_) {
+        fitDone_ = true;
+        const QSize hint = sizeHint();
+        resize(qMax(width(), hint.width() + 16), qMax(height(), hint.height() + 8));
+    }
+    QDialog::showEvent(event);
+}
+
+LogWindow::LogWindow(QWidget* parent) : FitDialog(parent) {
+    setWindowTitle(KR("실행 로그"));
+    resize(760, 460);
+    auto* layout = new QVBoxLayout(this);
+    edit_ = new QTextEdit;
+    edit_->setReadOnly(true);
+    layout->addWidget(edit_);
+    auto* row = new QHBoxLayout;
+    auto* clearBtn = new QPushButton(KR("로그 지우기"));
+    connect(clearBtn, &QPushButton::clicked, edit_, &QTextEdit::clear);
+    auto* closeBtn = new QPushButton(KR("닫기"));
+    connect(closeBtn, &QPushButton::clicked, this, &QWidget::close);
+    row->addStretch(1);
+    row->addWidget(clearBtn);
+    row->addWidget(closeBtn);
+    layout->addLayout(row);
+}
+
+void LogWindow::append(const QString& text) { edit_->append(text); }
+
+// ---------------------------------------------------------------- ImageViewer
+ImageViewer::ImageViewer(const QString& path, QWidget* parent) : QDialog(parent) {
+    setWindowTitle(KR("이미지 보기"));
+    resize(650, 520);
+    auto* layout = new QVBoxLayout(this);
+    layout->addWidget(new QLabel(QFileInfo(path).fileName()));
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    auto* label = new QLabel;
+    label->setAlignment(Qt::AlignCenter);
+    const QPixmap pix(path);
+    label->setPixmap(pix);
+    label->setMinimumSize(pix.size());
+    scroll->setWidget(label);
+    layout->addWidget(scroll, 1);
+    auto* row = new QHBoxLayout;
+    row->addStretch(1);
+    auto* btn = new QPushButton(KR("닫기"));
+    connect(btn, &QPushButton::clicked, this, &QWidget::close);
+    row->addWidget(btn);
+    layout->addLayout(row);
+}
+
+// ---------------------------------------------------------------- 영역 선택
+RegionLabel::RegionLabel(const QPixmap& pixmap, const QSize& originalSize, QWidget* parent)
+    : QLabel(parent), originalSize_(originalSize) {
+    setPixmap(pixmap);
+    setFixedSize(pixmap.size());
+    setCursor(Qt::CrossCursor);
+}
+
+void RegionLabel::mousePressEvent(QMouseEvent* e) {
+    if (e->button() == Qt::LeftButton) {
+        dragging_ = true;
+        start_ = end_ = e->position().toPoint();
+        update();
+    }
+}
+
+void RegionLabel::mouseMoveEvent(QMouseEvent* e) {
+    if (dragging_) {
+        end_ = e->position().toPoint();
+        update();
+    }
+}
+
+void RegionLabel::mouseReleaseEvent(QMouseEvent* e) {
+    if (e->button() == Qt::LeftButton && dragging_) {
+        end_ = e->position().toPoint();
+        emit selectionChanged();
+        update();
+    }
+}
+
+QRect RegionLabel::displayRect() const {
+    if (!dragging_ && start_ == end_) return QRect();
+    return QRect(start_, end_).normalized().intersected(rect());
+}
+
+std::optional<QRect> RegionLabel::originalRect() const {
+    const QRect r = displayRect();
+    if (r.width() < 2 || r.height() < 2) return std::nullopt;
+    const double sx = static_cast<double>(originalSize_.width()) / width();
+    const double sy = static_cast<double>(originalSize_.height()) / height();
+    return QRect(static_cast<int>(r.x() * sx), static_cast<int>(r.y() * sy), static_cast<int>(r.width() * sx),
+                 static_cast<int>(r.height() * sy));
+}
+
+void RegionLabel::paintEvent(QPaintEvent* e) {
+    QLabel::paintEvent(e);
+    const QRect r = displayRect();
+    if (!r.isNull()) {
+        QPainter p(this);
+        p.setPen(QPen(QColor(QStringLiteral("#4f6bed")), 2));
+        QColor fill(QStringLiteral("#4f6bed"));
+        fill.setAlpha(40);
+        p.setBrush(fill);
+        p.drawRect(r);
+    }
+}
+
+RegionDialog::RegionDialog(const cv::Mat& image, const QString& title, QWidget* parent) : QDialog(parent) {
+    setWindowTitle(title.isEmpty() ? KR("영역 선택") : title);
+    const int maxW = 1100, maxH = 720;
+    const QPixmap pix = QPixmap::fromImage(matToQImage(image));
+    const QPixmap scaled = pix.scaled(maxW, maxH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    regionLabel_ = new RegionLabel(scaled, QSize(image.cols, image.rows));
+
+    auto* layout = new QVBoxLayout(this);
+    layout->addWidget(new QLabel(KR("마우스로 원하는 영역을 드래그하세요.")));
+    auto* scroll = new QScrollArea;
+    scroll->setWidget(regionLabel_);
+    scroll->setWidgetResizable(false);
+    layout->addWidget(scroll, 1);
+    info_ = new QLabel(KR("선택 영역: -"));
+    layout->addWidget(info_);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, this, &RegionDialog::acceptSelection);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+    connect(regionLabel_, &RegionLabel::selectionChanged, this, &RegionDialog::onSelectionChanged);
+    resize(qMin(maxW + 80, 1200), qMin(maxH + 140, 860));
+}
+
+void RegionDialog::onSelectionChanged() {
+    const auto r = regionLabel_->originalRect();
+    if (r) info_->setText(KR("선택 영역: X %1 / Y %2 / W %3 / H %4").arg(r->x()).arg(r->y()).arg(r->width()).arg(r->height()));
+}
+
+void RegionDialog::acceptSelection() {
+    const auto r = regionLabel_->originalRect();
+    if (!r) {
+        QMessageBox::warning(this, KR("영역 선택"), KR("먼저 영역을 드래그하세요."));
+        return;
+    }
+    resultRect = r;
+    accept();
+}
+
+// ---------------------------------------------------------------- 좌표 선택
+ScreenPointLabel::ScreenPointLabel(const QPixmap& pixmap, const QSize& originalSize, int maxPoints, QWidget* parent)
+    : QLabel(parent), originalSize_(originalSize), maxPoints_(qMax(1, maxPoints)) {
+    setPixmap(pixmap);
+    setFixedSize(pixmap.size());
+    setCursor(Qt::CrossCursor);
+}
+
+void ScreenPointLabel::setPoints(const QList<QPoint>& pts) {
+    points = pts.mid(0, maxPoints_);
+    update();
+    emit pointsChanged();
+}
+
+void ScreenPointLabel::mousePressEvent(QMouseEvent* e) {
+    if (e->button() != Qt::LeftButton) return;
+    const QPoint p = e->position().toPoint();
+    if (!rect().contains(p)) return;
+    const double sx = static_cast<double>(originalSize_.width()) / qMax(1, width());
+    const double sy = static_cast<double>(originalSize_.height()) / qMax(1, height());
+    const QPoint original(qMax(0, qMin(originalSize_.width() - 1, static_cast<int>(p.x() * sx))),
+                          qMax(0, qMin(originalSize_.height() - 1, static_cast<int>(p.y() * sy))));
+    if (maxPoints_ == 1) {
+        points = {original};
+    } else if (points.size() >= maxPoints_) {
+        points = {original};
+    } else {
+        points.append(original);
+    }
+    update();
+    emit pointsChanged();
+}
+
+QPoint ScreenPointLabel::displayPoint(const QPoint& p) const {
+    const double sx = static_cast<double>(width()) / qMax(1, originalSize_.width());
+    const double sy = static_cast<double>(height()) / qMax(1, originalSize_.height());
+    return QPoint(qRound(p.x() * sx), qRound(p.y() * sy));
+}
+
+void ScreenPointLabel::paintEvent(QPaintEvent* e) {
+    QLabel::paintEvent(e);
+    if (points.isEmpty()) return;
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(QColor(255, 70, 70), 3));
+    if (points.size() >= 2) p.drawLine(displayPoint(points[0]), displayPoint(points[1]));
+    for (int i = 0; i < points.size(); ++i) {
+        const QPoint dp = displayPoint(points[i]);
+        p.setBrush(QColor(255, 70, 70, 170));
+        p.drawEllipse(dp, 7, 7);
+        const QString mark = (i == 0 && maxPoints_ > 1) ? QStringLiteral("S") : (i == 1 ? QStringLiteral("E") : QStringLiteral("●"));
+        p.drawText(dp + QPoint(10, -10), mark);
+    }
+}
+
+PointPickerDialog::PointPickerDialog(const cv::Mat& image, int pointCount, const QList<QPoint>& initial, QWidget* parent)
+    : QDialog(parent), pointCount_(qMax(1, pointCount)) {
+    setWindowTitle(KR("좌표 선택"));
+    const int maxW = 1100, maxH = 720;
+    const QPixmap pix = QPixmap::fromImage(matToQImage(image));
+    const QPixmap scaled = pix.scaled(maxW, maxH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    pointLabel_ = new ScreenPointLabel(scaled, QSize(image.cols, image.rows), pointCount_);
+    if (!initial.isEmpty()) pointLabel_->setPoints(initial);
+
+    auto* layout = new QVBoxLayout(this);
+    const QString guide = pointCount_ == 1 ? KR("원하는 위치를 화면에서 클릭하세요.")
+                                           : KR("시작 위치를 클릭한 뒤 끝 위치를 클릭하세요. 다시 클릭하면 처음부터 선택합니다.");
+    layout->addWidget(new QLabel(guide));
+    auto* scroll = new QScrollArea;
+    scroll->setWidget(pointLabel_);
+    scroll->setWidgetResizable(false);
+    layout->addWidget(scroll, 1);
+    info_ = new QLabel(KR("선택 좌표: -"));
+    layout->addWidget(info_);
+    auto* row = new QHBoxLayout;
+    auto* clearBtn = new QPushButton(KR("선택 초기화"));
+    connect(clearBtn, &QPushButton::clicked, this, [this] { pointLabel_->setPoints({}); });
+    row->addWidget(clearBtn);
+    row->addStretch(1);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, this, &PointPickerDialog::acceptPoints);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    row->addWidget(buttons);
+    layout->addLayout(row);
+    connect(pointLabel_, &ScreenPointLabel::pointsChanged, this, &PointPickerDialog::updateInfo);
+    updateInfo();
+    resize(qMin(maxW + 80, 1200), qMin(maxH + 150, 880));
+}
+
+void PointPickerDialog::updateInfo() {
+    const QList<QPoint>& pts = pointLabel_->points;
+    if (pts.isEmpty()) info_->setText(KR("선택 좌표: -"));
+    else if (pointCount_ == 1) info_->setText(KR("선택 좌표: (%1, %2)").arg(pts[0].x()).arg(pts[0].y()));
+    else if (pts.size() == 1) info_->setText(KR("시작: (%1, %2) / 끝: 선택 대기").arg(pts[0].x()).arg(pts[0].y()));
+    else info_->setText(KR("시작: (%1, %2) → 끝: (%3, %4)").arg(pts[0].x()).arg(pts[0].y()).arg(pts[1].x()).arg(pts[1].y()));
+}
+
+void PointPickerDialog::acceptPoints() {
+    if (pointLabel_->points.size() < pointCount_) {
+        QMessageBox::warning(this, KR("좌표 선택"), KR("필요한 위치를 화면에서 모두 선택하세요."));
+        return;
+    }
+    resultPoints = pointLabel_->points.mid(0, pointCount_);
+    accept();
+}
+
+// ---------------------------------------------------------------- ROI 숫자 입력
+RoiNumberDialog::RoiNumberDialog(const std::optional<QRect>& roi, QWidget* parent) : FitDialog(parent) {
+    setWindowTitle(KR("검색 범위 숫자 입력"));
+    setModal(true);
+    auto* layout = new QVBoxLayout(this);
+    auto* form = new QFormLayout;
+    const QRect r = roi.value_or(QRect(0, 0, 0, 0));
+    const int values[4] = {r.x(), r.y(), r.width(), r.height()};
+    const char* labels[4] = {"X", "Y", "W", "H"};
+    auto* validator = new QIntValidator(0, 100000, this);
+    for (int i = 0; i < 4; ++i) {
+        auto* edit = new QLineEdit(QString::number(values[i]));
+        edit->setValidator(validator);
+        edit->selectAll();
+        edits_.append(edit);
+        form->addRow(QLatin1String(labels[i]), edit);
+    }
+    layout->addLayout(form);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, this, &RoiNumberDialog::acceptValues);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+    resize(360, 240);
+}
+
+void RoiNumberDialog::acceptValues() {
+    int v[4];
+    for (int i = 0; i < 4; ++i) {
+        bool ok = false;
+        const QString t = edits_[i]->text().trimmed();
+        v[i] = t.isEmpty() ? 0 : t.toInt(&ok);
+        if (!t.isEmpty() && !ok) {
+            QMessageBox::warning(this, KR("검색 범위"), KR("X, Y, W, H에는 숫자만 입력하세요."));
+            return;
+        }
+    }
+    if (v[2] <= 0 || v[3] <= 0) {
+        QMessageBox::warning(this, KR("검색 범위"), KR("W와 H는 1 이상이어야 합니다."));
+        return;
+    }
+    resultRoi = QRect(v[0], v[1], v[2], v[3]);
+    accept();
+}
+
+// ---------------------------------------------------------------- ActionDialog
+ActionDialog::ActionDialog(const std::optional<MacroAction>& action, AdbBackend* backend,
+                           const QList<TargetOption>& targetOptions, QWidget* parent)
+    : FitDialog(parent), backend_(backend), targetOptions_(targetOptions) {
+    setWindowTitle(KR("액션 설정"));
+    resize(760, 420);
+    action_ = action.has_value() ? *action : MacroAction(QStringLiteral("click_center"));
+    const QJsonObject& p = action_.params;
+    if (action_.type == QLatin1String("click_xy") || action_.type == QLatin1String("hold")) {
+        points_ = {QPoint(p.value(QStringLiteral("x")).toInt(0), p.value(QStringLiteral("y")).toInt(0))};
+    } else if (action_.type == QLatin1String("swipe")) {
+        points_ = {QPoint(p.value(QStringLiteral("x1")).toInt(0), p.value(QStringLiteral("y1")).toInt(0)),
+                   QPoint(p.value(QStringLiteral("x2")).toInt(0), p.value(QStringLiteral("y2")).toInt(0))};
+    }
+
+    auto* layout = new QVBoxLayout(this);
+    auto* bodyLayout = new QHBoxLayout;
+    bodyLayout->setSpacing(12);
+
+    // 왼쪽: 액션 카테고리 목록
+    auto* leftPanel = new QWidget;
+    leftPanel->setFixedWidth(220);
+    auto* leftLayout = new QVBoxLayout(leftPanel);
+    leftLayout->setContentsMargins(0, 0, 0, 0);
+    leftLayout->setSpacing(6);
+    auto* catLabel = new QLabel(KR("액션 카테고리"));
+    catLabel->setProperty("strong", true);
+    leftLayout->addWidget(catLabel);
+
+    kindList_ = new QListWidget;
+    kindList_->setSelectionMode(QAbstractItemView::SingleSelection);
+    kindList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    kindList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    int selectedRow = 0, rowIdx = 0;
+    for (const auto& k : actionKinds()) {
+        auto* item = new QListWidgetItem(k.second);
+        item->setData(Qt::UserRole, k.first);
+        item->setSizeHint(QSize(200, 32));
+        kindList_->addItem(item);
+        if (k.first == action_.type) selectedRow = rowIdx;
+        ++rowIdx;
+    }
+    leftLayout->addWidget(kindList_, 1);
+    bodyLayout->addWidget(leftPanel);
+
+    // 오른쪽: 세부 내용
+    detailGroup_ = new QGroupBox(KR("세부 내용"));
+    auto* detailOuter = new QVBoxLayout(detailGroup_);
+    detailOuter->setContentsMargins(12, 16, 12, 12);
+    form_ = new QFormLayout;
+    form_->setHorizontalSpacing(10);
+    form_->setVerticalSpacing(10);
+
+    centerInfoLabel_ = new QLabel(KR("감지된 이미지의 정중앙 좌표를 자동으로 클릭합니다."));
+    centerInfoLabel_->setWordWrap(true);
+    form_->addRow(centerInfoLabel_);
+
+    coordWidget_ = new QWidget;
+    auto* coordLayout = new QHBoxLayout(coordWidget_);
+    coordLayout->setContentsMargins(0, 0, 0, 0);
+    coordLabel_ = new QLabel(QStringLiteral("-"));
+    coordPick_ = new QPushButton(KR("화면에서 위치 선택"));
+    coordLayout->addWidget(coordLabel_, 1);
+    coordLayout->addWidget(coordPick_);
+    form_->addRow(KR("위치"), coordWidget_);
+
+    duration_ = new QSpinBox;
+    duration_->setRange(0, 600000);
+    duration_->setSuffix(QStringLiteral(" ms"));
+    duration_->setValue(500);
+    duration_->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    form_->addRow(KR("시간"), duration_);
+
+    keyCombo_ = new QComboBox;
+    for (const auto& k : keyEventList()) keyCombo_->addItem(k.first, k.second);
+    form_->addRow(KR("키 입력"), keyCombo_);
+
+    textInput_ = new QLineEdit;
+    form_->addRow(KR("텍스트"), textInput_);
+
+    targetWidget_ = new QWidget;
+    auto* targetV = new QVBoxLayout(targetWidget_);
+    targetV->setContentsMargins(0, 0, 0, 0);
+    targetV->setSpacing(6);
+    targetText_ = new QLineEdit;
+    targetText_->setPlaceholderText(KR("대상 이름 (여러 개는 쉼표로 구분)"));
+    targetV->addWidget(targetText_);
+
+    auto* targetAddRow = new QHBoxLayout;
+    targetAddRow->setContentsMargins(0, 0, 0, 0);
+    targetAddRow->setSpacing(6);
+    targetCombo_ = new QComboBox;
+    targetCombo_->setEditable(true);
+    targetCombo_->setInsertPolicy(QComboBox::NoInsert);
+    targetCombo_->addItem(QString());
+    for (const TargetOption& o : targetOptions_) targetCombo_->addItem(o.display.isEmpty() ? o.name : o.display);
+    if (QCompleter* c = targetCombo_->completer()) {
+        c->setCaseSensitivity(Qt::CaseInsensitive);
+        c->setFilterMode(Qt::MatchContains);
+        c->setCompletionMode(QCompleter::PopupCompletion);
+    }
+    if (targetCombo_->lineEdit()) targetCombo_->lineEdit()->setPlaceholderText(KR("항목 또는 폴더 이름 검색"));
+    targetAddBtn_ = new QPushButton(KR("추가"));
+    targetAddBtn_->setToolTip(KR("선택한 항목 또는 폴더를 위 대상 목록에 추가합니다."));
+    targetAddRow->addWidget(targetCombo_, 1);
+    targetAddRow->addWidget(targetAddBtn_);
+    targetV->addLayout(targetAddRow);
+    form_->addRow(KR("대상"), targetWidget_);
+
+    detailOuter->addLayout(form_);
+    detailOuter->addStretch(1);
+    bodyLayout->addWidget(detailGroup_, 1);
+    layout->addLayout(bodyLayout, 1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, this, &ActionDialog::acceptAction);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    kindList_->setCurrentRow(selectedRow);
+    duration_->setValue(p.value(QStringLiteral("duration_ms")).toInt(500));
+    const int keycode = p.value(QStringLiteral("keycode")).toInt(4);
+    int keyIdx = keyCombo_->findData(keycode);
+    if (keyIdx < 0) {
+        QString fallback = p.value(QStringLiteral("key_name")).toString();
+        if (fallback.isEmpty()) fallback = KR("키 %1").arg(keycode);
+        keyCombo_->addItem(fallback, keycode);
+        keyIdx = keyCombo_->count() - 1;
+    }
+    keyCombo_->setCurrentIndex(keyIdx);
+    textInput_->setText(p.value(QStringLiteral("text")).toString());
+
+    QStringList initialNames;
+    auto addUnique = [&](const QString& nm) {
+        if (nm.isEmpty()) return;
+        for (const QString& e : initialNames)
+            if (e.compare(nm, Qt::CaseInsensitive) == 0) return;
+        initialNames << nm;
+    };
+    const QJsonValue rawTargets = p.value(QStringLiteral("targets"));
+    if (rawTargets.isArray() && !rawTargets.toArray().isEmpty()) {
+        for (const QJsonValue& t : rawTargets.toArray())
+            if (t.isObject()) addUnique(t.toObject().value(QStringLiteral("target_name")).toString().trimmed());
+    }
+    if (initialNames.isEmpty()) {
+        for (const QString& part : p.value(QStringLiteral("target_name")).toString().trimmed().split(QLatin1Char(',')))
+            addUnique(part.trimmed());
+    }
+    targetText_->setText(initialNames.join(QStringLiteral(", ")));
+
+    connect(kindList_, &QListWidget::currentRowChanged, this, [this](int) { updateVisibility(); });
+    connect(coordPick_, &QPushButton::clicked, this, &ActionDialog::pickCoordinates);
+    connect(targetAddBtn_, &QPushButton::clicked, this, &ActionDialog::addSelectedTarget);
+    updateVisibility();
+    updateCoordLabel();
+}
+
+QString ActionDialog::currentKind() const {
+    if (QListWidgetItem* item = kindList_->currentItem()) {
+        const QString data = item->data(Qt::UserRole).toString();
+        if (!data.isEmpty()) return data;
+    }
+    return QStringLiteral("click_center");
+}
+
+void ActionDialog::setRowVisible(QWidget* field, bool visible) {
+    field->setVisible(visible);
+    if (QWidget* label = form_->labelForField(field)) label->setVisible(visible);
+}
+
+void ActionDialog::updateVisibility() {
+    const QString kind = currentKind();
+    detailGroup_->setTitle(KR("세부 내용 - ") + actionLabel(kind));
+    centerInfoLabel_->setVisible(kind == QLatin1String("click_center"));
+    setRowVisible(coordWidget_, kind == QLatin1String("click_xy") || kind == QLatin1String("hold") || kind == QLatin1String("swipe"));
+    setRowVisible(duration_, kind == QLatin1String("hold") || kind == QLatin1String("swipe") || kind == QLatin1String("wait"));
+    setRowVisible(keyCombo_, kind == QLatin1String("keyevent"));
+    setRowVisible(textInput_, kind == QLatin1String("text"));
+    setRowVisible(targetWidget_, kind == QLatin1String("enable_target") || kind == QLatin1String("disable_target"));
+    coordPick_->setText(kind == QLatin1String("swipe") ? KR("시작/끝 위치 선택") : KR("화면에서 위치 선택"));
+    if ((kind == QLatin1String("click_xy") || kind == QLatin1String("hold")) && points_.size() > 1) points_ = points_.mid(0, 1);
+    updateCoordLabel();
+}
+
+void ActionDialog::updateCoordLabel() {
+    const QString kind = currentKind();
+    if (kind == QLatin1String("swipe")) {
+        if (points_.size() >= 2)
+            coordLabel_->setText(QStringLiteral("(%1, %2) → (%3, %4)").arg(points_[0].x()).arg(points_[0].y()).arg(points_[1].x()).arg(points_[1].y()));
+        else if (points_.size() == 1)
+            coordLabel_->setText(KR("시작 (%1, %2) / 끝 미지정").arg(points_[0].x()).arg(points_[0].y()));
+        else
+            coordLabel_->setText(KR("시작/끝 위치 미지정"));
+    } else if (kind == QLatin1String("click_xy") || kind == QLatin1String("hold")) {
+        if (!points_.isEmpty()) coordLabel_->setText(QStringLiteral("(%1, %2)").arg(points_[0].x()).arg(points_[0].y()));
+        else coordLabel_->setText(KR("위치 미지정"));
+    } else {
+        coordLabel_->setText(QStringLiteral("-"));
+    }
+}
+
+void ActionDialog::addSelectedTarget() {
+    const QString raw = targetCombo_->currentText().trimmed();
+    if (raw.isEmpty()) return;
+    QString canonical = raw;
+    for (const TargetOption& o : targetOptions_) {
+        if (o.name.trimmed().compare(raw, Qt::CaseInsensitive) == 0 || o.display.trimmed().compare(raw, Qt::CaseInsensitive) == 0) {
+            canonical = o.name.isEmpty() ? o.display : o.name;
+            break;
+        }
+    }
+    QStringList items;
+    for (const QString& part : targetText_->text().split(QLatin1Char(',')))
+        if (!part.trimmed().isEmpty()) items << part.trimmed();
+    bool exists = false;
+    for (const QString& e : items)
+        if (e.compare(canonical, Qt::CaseInsensitive) == 0) exists = true;
+    if (!exists) {
+        items << canonical;
+        targetText_->setText(items.join(QStringLiteral(", ")));
+    }
+    targetCombo_->blockSignals(true);
+    targetCombo_->setCurrentIndex(0);
+    targetCombo_->setCurrentText(QString());
+    targetCombo_->blockSignals(false);
+}
+
+void ActionDialog::resolveTargets(QList<QJsonObject>& resolved, QStringList& unknown) const {
+    QStringList rawParts;
+    for (const QString& part : targetText_->text().split(QLatin1Char(',')))
+        if (!part.trimmed().isEmpty()) rawParts << part.trimmed();
+    if (rawParts.isEmpty()) {
+        const QString comboText = targetCombo_->currentText().trimmed();
+        if (!comboText.isEmpty()) rawParts << comboText;
+    }
+    QSet<QString> seen;
+    for (const QString& part : rawParts) {
+        const QString key = part.toLower();
+        if (seen.contains(key)) continue;
+        seen.insert(key);
+        QList<TargetOption> matches;
+        for (const TargetOption& o : targetOptions_)
+            if (o.name.trimmed().compare(part, Qt::CaseInsensitive) == 0 || o.display.trimmed().compare(part, Qt::CaseInsensitive) == 0)
+                matches << o;
+        if (matches.isEmpty()) {
+            unknown << part;
+            continue;
+        }
+        QSet<QString> listKinds;
+        for (const TargetOption& m : matches)
+            if (!m.listKind.isEmpty()) listKinds.insert(m.listKind);
+        QJsonObject o;
+        o.insert(QStringLiteral("target_name"), matches.first().name.isEmpty() ? part : matches.first().name);
+        o.insert(QStringLiteral("target_type"), matches.first().type.isEmpty() ? QStringLiteral("item") : matches.first().type);
+        o.insert(QStringLiteral("list_kind"), listKinds.size() == 1 ? *listKinds.begin() : QString());
+        resolved.append(o);
+    }
+}
+
+void ActionDialog::pickCoordinates() {
+    if (!backend_) {
+        QMessageBox::warning(this, KR("좌표 선택"), KR("ADB 백엔드가 준비되지 않았습니다."));
+        return;
+    }
+    cv::Mat screen;
+    try {
+        screen = backend_->screencap();
+    } catch (const std::exception& exc) {
+        const QString msg = dynamic_cast<const AdbError*>(&exc) ? static_cast<const AdbError&>(exc).message : QString::fromUtf8(exc.what());
+        QMessageBox::warning(this, KR("좌표 선택"), KR("먼저 앱플레이어에 연결하세요.\n\n") + msg);
+        return;
+    }
+    const int count = currentKind() == QLatin1String("swipe") ? 2 : 1;
+    PointPickerDialog dlg(screen, count, points_.mid(0, count), this);
+    if (dlg.exec() == QDialog::Accepted) {
+        points_ = dlg.resultPoints;
+        updateCoordLabel();
+    }
+}
+
+void ActionDialog::acceptAction() {
+    const QString kind = currentKind();
+    const int need = kind == QLatin1String("swipe") ? 2 : ((kind == QLatin1String("click_xy") || kind == QLatin1String("hold")) ? 1 : 0);
+    if (need && points_.size() < need) {
+        QMessageBox::warning(this, KR("액션 설정"), KR("화면에서 위치를 먼저 선택하세요."));
+        return;
+    }
+    if (kind == QLatin1String("enable_target") || kind == QLatin1String("disable_target")) {
+        QList<QJsonObject> targets;
+        QStringList unknown;
+        resolveTargets(targets, unknown);
+        if (!unknown.isEmpty()) {
+            QMessageBox::warning(this, KR("액션 설정"), KR("리스트에서 찾을 수 없는 대상이 있습니다:\n") + unknown.join(QStringLiteral(", ")));
+            return;
+        }
+        if (targets.isEmpty()) {
+            QMessageBox::warning(this, KR("액션 설정"), KR("활성화/비활성화할 리스트 항목 또는 폴더를 1개 이상 입력하세요."));
+            return;
+        }
+    }
+    accept();
+}
+
+MacroAction ActionDialog::getAction() const {
+    const QString kind = currentKind();
+    QJsonObject p;
+    if (kind == QLatin1String("click_xy") || kind == QLatin1String("hold")) {
+        p.insert(QStringLiteral("x"), points_[0].x());
+        p.insert(QStringLiteral("y"), points_[0].y());
+    }
+    if (kind == QLatin1String("hold")) {
+        p.insert(QStringLiteral("duration_ms"), duration_->value());
+    } else if (kind == QLatin1String("swipe")) {
+        p.insert(QStringLiteral("x1"), points_[0].x());
+        p.insert(QStringLiteral("y1"), points_[0].y());
+        p.insert(QStringLiteral("x2"), points_[1].x());
+        p.insert(QStringLiteral("y2"), points_[1].y());
+        p.insert(QStringLiteral("duration_ms"), duration_->value());
+    } else if (kind == QLatin1String("wait")) {
+        p.insert(QStringLiteral("duration_ms"), duration_->value());
+    } else if (kind == QLatin1String("keyevent")) {
+        p.insert(QStringLiteral("keycode"), keyCombo_->currentData().toInt());
+        p.insert(QStringLiteral("key_name"), keyCombo_->currentText());
+    } else if (kind == QLatin1String("text")) {
+        p.insert(QStringLiteral("text"), textInput_->text());
+    } else if (kind == QLatin1String("enable_target") || kind == QLatin1String("disable_target")) {
+        QList<QJsonObject> targets;
+        QStringList unknown;
+        resolveTargets(targets, unknown);
+        QJsonArray arr;
+        QStringList names;
+        for (const QJsonObject& t : targets) {
+            arr.append(t);
+            names << t.value(QStringLiteral("target_name")).toString();
+        }
+        p.insert(QStringLiteral("targets"), arr);
+        p.insert(QStringLiteral("target_name"), names.join(QStringLiteral(", ")));
+        if (targets.size() == 1) {
+            p.insert(QStringLiteral("target_type"), targets[0].value(QStringLiteral("target_type")));
+            p.insert(QStringLiteral("list_kind"), targets[0].value(QStringLiteral("list_kind")));
+        } else {
+            p.insert(QStringLiteral("target_type"), QStringLiteral("multi"));
+            p.insert(QStringLiteral("list_kind"), QString());
+        }
+    }
+    return MacroAction(kind, p);
+}
+
+// ---------------------------------------------------------------- ADB 설정
+AdbSettingsDialog::AdbSettingsDialog(AdbBackend* backend, const QString& playerKey, QWidget* parent)
+    : FitDialog(parent), backend_(backend), playerKey_(playerKey) {
+    setWindowTitle(KR("ADB 설정"));
+    resize(760, 300);
+    auto* layout = new QVBoxLayout(this);
+    auto* form = new QFormLayout;
+    mode_ = new QComboBox;
+    mode_->addItem(KR("자동 검색"), QStringLiteral("auto"));
+    mode_->addItem(KR("직접 지정"), QStringLiteral("manual"));
+    form->addRow(KR("ADB 방식"), mode_);
+
+    auto* pathRow = new QHBoxLayout;
+    pathEdit_ = new QLineEdit;
+    pathEdit_->setPlaceholderText(QStringLiteral("예: C:\\Android\\platform-tools\\adb.exe"));
+    browseBtn_ = new QPushButton(KR("찾아보기"));
+    pathRow->addWidget(pathEdit_, 1);
+    pathRow->addWidget(browseBtn_);
+    form->addRow(KR("ADB 실행 파일"), pathRow);
+
+    candidates_ = new QComboBox;
+    candidates_->setMinimumWidth(460);
+    auto* searchBtn = new QPushButton(KR("다시 검색"));
+    auto* candRow = new QHBoxLayout;
+    candRow->addWidget(candidates_, 1);
+    candRow->addWidget(searchBtn);
+    form->addRow(KR("검색 결과"), candRow);
+    layout->addLayout(form);
+
+    auto* info = new QLabel(KR("자동 검색은 프로그램에 포함된 ADB → 실행 중인 앱플레이어 폴더 → 일반 설치 폴더 → PATH 순서로 찾습니다.\n"
+                               "배포 시 tools\\adb\\ 폴더에 platform-tools의 adb.exe와 관련 DLL을 함께 넣으면 자동으로 사용합니다."));
+    info->setWordWrap(true);
+    info->setProperty("muted", true);
+    layout->addWidget(info);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, this, &AdbSettingsDialog::acceptSettings);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    connect(browseBtn_, &QPushButton::clicked, this, &AdbSettingsDialog::browse);
+    connect(searchBtn, &QPushButton::clicked, this, &AdbSettingsDialog::search);
+    connect(candidates_, &QComboBox::currentIndexChanged, this, [this](int) { applyCandidate(); });
+    connect(mode_, &QComboBox::currentIndexChanged, this, [this](int) { updateEnabled(); });
+
+    if (!backend->manualAdbPath.isEmpty()) {
+        mode_->setCurrentIndex(mode_->findData(QStringLiteral("manual")));
+        pathEdit_->setText(backend->manualAdbPath);
+    } else {
+        mode_->setCurrentIndex(mode_->findData(QStringLiteral("auto")));
+        if (!backend->adbPath.isEmpty()) pathEdit_->setText(backend->adbPath);
+    }
+    search();
+    updateEnabled();
+}
+
+void AdbSettingsDialog::browse() {
+    const QString path = QFileDialog::getOpenFileName(this, KR("adb.exe 선택"), pathEdit_->text(),
+                                                      QStringLiteral("ADB executable (adb.exe *.exe);;All files (*)"));
+    if (!path.isEmpty()) {
+        mode_->setCurrentIndex(mode_->findData(QStringLiteral("manual")));
+        pathEdit_->setText(path);
+    }
+}
+
+void AdbSettingsDialog::search() {
+    const QSignalBlocker blocker(candidates_);
+    candidates_->clear();
+    const auto candidates = backend_->findAdbCandidates(playerKey_);
+    for (const auto& c : candidates) candidates_->addItem(c.second + QStringLiteral("  |  ") + c.first, c.first);
+    if (!candidates.isEmpty()) {
+        candidates_->setCurrentIndex(0);
+        if (mode_->currentData().toString() == QLatin1String("auto")) pathEdit_->setText(candidates.first().first);
+    } else {
+        candidates_->addItem(KR("검색된 ADB가 없습니다."), QString());
+    }
+}
+
+void AdbSettingsDialog::applyCandidate() {
+    const QString path = candidates_->currentData().toString();
+    if (!path.isEmpty() && mode_->currentData().toString() == QLatin1String("auto")) pathEdit_->setText(path);
+}
+
+void AdbSettingsDialog::updateEnabled() {
+    const bool manual = mode_->currentData().toString() == QLatin1String("manual");
+    pathEdit_->setReadOnly(!manual);
+    browseBtn_->setEnabled(manual);
+}
+
+void AdbSettingsDialog::acceptSettings() {
+    if (mode_->currentData().toString() == QLatin1String("manual")) {
+        const QString path = pathEdit_->text().trimmed();
+        if (path.isEmpty() || !QFileInfo(path).isFile()) {
+            QMessageBox::warning(this, KR("ADB 설정"), KR("유효한 adb.exe(또는 앱플레이어 ADB 실행 파일)를 지정하세요."));
+            return;
+        }
+    }
+    accept();
+}
+
+QPair<QString, QString> AdbSettingsDialog::resultSettings() const {
+    return {mode_->currentData().toString(), pathEdit_->text().trimmed()};
+}
+
+// ---------------------------------------------------------------- 앱플레이어 설정
+PlayerSettingsDialog::PlayerSettingsDialog(AdbBackend* backend, const QString& playerKey, const QString& endpoint, QWidget* parent)
+    : FitDialog(parent), backend_(backend), originalPlayer_(backend->playerKey) {
+    setWindowTitle(KR("앱플 설정"));
+    resize(540, 210);
+    auto* layout = new QVBoxLayout(this);
+    auto* form = new QFormLayout;
+    playerCombo_ = new QComboBox;
+    for (const auto& c : AdbBackend::playerChoices()) playerCombo_->addItem(c.second, c.first);
+    const int idx = playerCombo_->findData(playerKey);
+    playerCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
+    deviceCombo_ = new QComboBox;
+    deviceCombo_->setEditable(true);
+    deviceCombo_->setInsertPolicy(QComboBox::NoInsert);
+    deviceCombo_->setMinimumWidth(260);
+    auto* refreshBtn = new QPushButton(KR("새로고침"));
+    auto* deviceRow = new QHBoxLayout;
+    deviceRow->setContentsMargins(0, 0, 0, 0);
+    deviceRow->setSpacing(4);
+    deviceRow->addWidget(deviceCombo_, 1);
+    deviceRow->addWidget(refreshBtn);
+    form->addRow(KR("앱플레이어"), playerCombo_);
+    form->addRow(KR("연결 디바이스"), deviceRow);
+    layout->addLayout(form);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &PlayerSettingsDialog::rejectSettings);
+    layout->addWidget(buttons);
+    connect(playerCombo_, &QComboBox::currentIndexChanged, this, [this](int) { refreshDevices(true); });
+    connect(refreshBtn, &QPushButton::clicked, this, [this] { refreshDevices(false); });
+    refreshDevices(true, &endpoint);
+}
+
+QString PlayerSettingsDialog::selectedPlayerKey() const {
+    const QString k = playerCombo_->currentData().toString();
+    return k.isEmpty() ? QStringLiteral("auto") : k;
+}
+
+void PlayerSettingsDialog::refreshDevices(bool silent, const QString* preserveEndpoint) {
+    const QString current = preserveEndpoint ? *preserveEndpoint : deviceCombo_->currentText().trimmed();
+    try {
+        const QString key = selectedPlayerKey();
+        backend_->setPlayer(key);
+        const QStringList devices = backend_->listDevices();
+        const QStringList presets = AdbBackend::suggestedEndpoints(key);
+        QStringList merged;
+        for (const QString& e : devices + presets)
+            if (!e.isEmpty() && !merged.contains(e)) merged << e;
+        const QSignalBlocker blocker(deviceCombo_);
+        deviceCombo_->clear();
+        deviceCombo_->addItems(merged);
+        if (!current.isEmpty()) {
+            if (!merged.contains(current)) deviceCombo_->addItem(current);
+            deviceCombo_->setCurrentText(current);
+        } else if (!merged.isEmpty()) {
+            deviceCombo_->setCurrentIndex(0);
+        }
+        if (!silent)
+            QMessageBox::information(this, KR("앱플 설정"), KR("연결된 디바이스 %1개 / 후보 %2개를 찾았습니다.").arg(devices.size()).arg(merged.size()));
+    } catch (const std::exception& exc) {
+        if (!current.isEmpty()) deviceCombo_->setCurrentText(current);
+        if (!silent) {
+            const QString msg = dynamic_cast<const AdbError*>(&exc) ? static_cast<const AdbError&>(exc).message : QString::fromUtf8(exc.what());
+            QMessageBox::warning(this, KR("앱플 설정"), msg);
+        }
+    }
+}
+
+void PlayerSettingsDialog::rejectSettings() {
+    backend_->setPlayer(originalPlayer_);
+    reject();
+}
+
+QPair<QString, QString> PlayerSettingsDialog::resultSettings() const {
+    return {selectedPlayerKey(), deviceCombo_->currentText().trimmed()};
+}

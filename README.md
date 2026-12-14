@@ -7,3 +7,7 @@
 
 <img width="423" height="436" alt="image" src="https://github.com/user-attachments/assets/f785e2d9-d227-4437-9176-5289062f99d7" />
 
+## 제3자 라이선스
+
+Qt 및 OpenCV 등 제3자 구성요소의 라이선스와 고지는 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)와 `LICENSES/`에 있습니다. 배포 패키지에도 해당 파일이 포함됩니다.
+
