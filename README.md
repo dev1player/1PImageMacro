@@ -1,10 +1,9 @@
 # 1P Image Macro
 
-- 뮤뮤플레이어 같은 앱플레이어와 연동해 이미지를 인식하여 반복작업을 수행하는 프로그램입니다.
+- 블루스택, 뮤뮤플레이어 같은 앱플레이어와 연동해 이미지를 인식하여 반복작업을 수행하는 프로그램입니다.
 <br></br>
 
-
-<img width="423" height="436" alt="image" src="https://github.com/user-attachments/assets/f785e2d9-d227-4437-9176-5289062f99d7" />
+<img width="1002" height="878" alt="1pimagemacro" src="https://github.com/user-attachments/assets/3f83ff07-2d3f-41c8-8fbb-ab8d77fda7f2" />
 
 ## 제3자 라이선스
 
