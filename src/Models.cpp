@@ -1,5 +1,7 @@
 #include "Models.h"
 
+#include "Common.h"
+
 #include <QSet>
 #include <QUuid>
 
@@ -11,10 +13,98 @@ QJsonObject MacroAction::toJson() const {
     return o;
 }
 
+// ---------------------------------------------------------------- 키 정의
+const QList<KeyDef>& systemKeyList() {
+    static const QList<KeyDef> keys = {
+        {KR("뒤로가기"), 4, 0},   {KR("홈"), 3, 0},          {KR("최근 앱"), 187, 0}, {KR("메뉴"), 82, 0},
+        {KR("볼륨 +"), 24, 0},    {KR("볼륨 -"), 25, 0},     {KR("음소거"), 164, 0},  {KR("전원"), 26, 0},
+        {KR("화면 켜기"), 224, 0}, {KR("화면 끄기"), 223, 0}, {KR("알림창"), 83, 0},
+    };
+    return keys;
+}
+
+const QList<KeyDef>& keyboardKeyList() {
+    static const QList<KeyDef> keys = [] {
+        QList<KeyDef> k;
+        for (int i = 0; i < 26; ++i) k.append({QString(QLatin1Char(static_cast<char>('A' + i))), 29 + i, static_cast<int>(Qt::Key_A) + i});
+        for (int i = 0; i < 10; ++i) k.append({QString::number(i), 7 + i, static_cast<int>(Qt::Key_0) + i});
+        for (int i = 1; i <= 12; ++i) k.append({QStringLiteral("F%1").arg(i), 130 + i, static_cast<int>(Qt::Key_F1) + i - 1});
+        const KeyDef others[] = {
+            {QStringLiteral("Enter"), 66, Qt::Key_Return},       {QStringLiteral("Space"), 62, Qt::Key_Space},
+            {QStringLiteral("Tab"), 61, Qt::Key_Tab},            {QStringLiteral("Backspace"), 67, Qt::Key_Backspace},
+            {QStringLiteral("Delete"), 112, Qt::Key_Delete},     {QStringLiteral("Esc"), 111, Qt::Key_Escape},
+            {QStringLiteral("Insert"), 124, Qt::Key_Insert},     {QStringLiteral("Home"), 122, Qt::Key_Home},
+            {QStringLiteral("End"), 123, Qt::Key_End},           {QStringLiteral("Page Up"), 92, Qt::Key_PageUp},
+            {QStringLiteral("Page Down"), 93, Qt::Key_PageDown}, {KR("↑ 위"), 19, Qt::Key_Up},
+            {KR("↓ 아래"), 20, Qt::Key_Down},                     {KR("← 왼쪽"), 21, Qt::Key_Left},
+            {KR("→ 오른쪽"), 22, Qt::Key_Right},                  {KR("방향키 확인"), 23, 0},
+            {QStringLiteral("`"), 68, Qt::Key_QuoteLeft},        {QStringLiteral("-"), 69, Qt::Key_Minus},
+            {QStringLiteral("="), 70, Qt::Key_Equal},            {QStringLiteral("["), 71, Qt::Key_BracketLeft},
+            {QStringLiteral("]"), 72, Qt::Key_BracketRight},     {QStringLiteral("\\"), 73, Qt::Key_Backslash},
+            {QStringLiteral(";"), 74, Qt::Key_Semicolon},        {QStringLiteral("'"), 75, Qt::Key_Apostrophe},
+            {QStringLiteral(","), 55, Qt::Key_Comma},            {QStringLiteral("."), 56, Qt::Key_Period},
+            {QStringLiteral("/"), 76, Qt::Key_Slash},            {QStringLiteral("Caps Lock"), 115, Qt::Key_CapsLock},
+            {QStringLiteral("Scroll Lock"), 116, Qt::Key_ScrollLock}, {QStringLiteral("Print Screen"), 120, Qt::Key_Print},
+            {QStringLiteral("Pause"), 121, Qt::Key_Pause},       {QStringLiteral("Num Lock"), 143, Qt::Key_NumLock},
+        };
+        for (const KeyDef& d : others) k.append(d);
+        for (int i = 0; i < 10; ++i) k.append({QStringLiteral("Num %1").arg(i), 144 + i, 0});
+        const KeyDef numpad[] = {
+            {QStringLiteral("Num /"), 154, 0}, {QStringLiteral("Num *"), 155, 0}, {QStringLiteral("Num -"), 156, 0},
+            {QStringLiteral("Num +"), 157, 0}, {QStringLiteral("Num ."), 158, 0}, {QStringLiteral("Num ,"), 159, 0},
+            {QStringLiteral("Num Enter"), 160, Qt::Key_Enter}, {QStringLiteral("Num ="), 161, 0},
+        };
+        for (const KeyDef& d : numpad) k.append(d);
+        return k;
+    }();
+    return keys;
+}
+
+QString keyNameForCode(int code) {
+    for (const KeyDef& k : systemKeyList())
+        if (k.code == code) return k.name;
+    for (const KeyDef& k : keyboardKeyList())
+        if (k.code == code) return k.name;
+    return KR("키 %1").arg(code);
+}
+
+QString keyInputName(const QJsonObject& p) {
+    QStringList parts;
+    if (p.value(QStringLiteral("ctrl")).toBool()) parts << QStringLiteral("Ctrl");
+    if (p.value(QStringLiteral("alt")).toBool()) parts << QStringLiteral("Alt");
+    if (p.value(QStringLiteral("shift")).toBool()) parts << QStringLiteral("Shift");
+    parts << keyNameForCode(p.value(QStringLiteral("keycode")).toInt(0));
+    return parts.join(QStringLiteral(" + "));
+}
+
+// ---------------------------------------------------------------- MacroAction
 MacroAction MacroAction::fromJson(const QJsonObject& d) {
     MacroAction a;
     a.type = d.value(QStringLiteral("type")).toString(QStringLiteral("wait"));
     a.params = d.value(QStringLiteral("params")).toObject();
+
+    // 기존 "키 입력(key_input)" 액션을 "앱플레이어 키입력(keyevent)"으로 자동 통합한다.
+    if (a.type == QLatin1String("key_input")) {
+        const int code = a.params.value(QStringLiteral("keycode")).toInt(0);
+        const bool ctrl = a.params.value(QStringLiteral("ctrl")).toBool();
+        const bool alt = a.params.value(QStringLiteral("alt")).toBool();
+        const bool shift = a.params.value(QStringLiteral("shift")).toBool();
+        const int holdMs = a.params.value(QStringLiteral("hold_ms")).toInt(60);
+        const QString shortcut = keyInputName(a.params);
+        a.type = QStringLiteral("keyevent");
+        QJsonObject np;
+        np.insert(QStringLiteral("keycode"), 0);
+        np.insert(QStringLiteral("key_name"), KR("없음"));
+        np.insert(QStringLiteral("hold_ms"), qMax(0, holdMs));
+        if (code > 0) {
+            np.insert(QStringLiteral("shortcut"), shortcut);
+            np.insert(QStringLiteral("shortcut_ctrl"), ctrl);
+            np.insert(QStringLiteral("shortcut_alt"), alt);
+            np.insert(QStringLiteral("shortcut_shift"), shift);
+            np.insert(QStringLiteral("shortcut_keycode"), code);
+        }
+        a.params = np;
+    }
     return a;
 }
 

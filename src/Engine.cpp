@@ -284,12 +284,79 @@ void MacroEngineThread::executeAction(const MacroAction& action, const std::opti
         const int ms = num("duration_ms", 500);
         emit log(KR("[ACTION] 대기 %1ms").arg(ms));
         sleepInterruptible(qMax(0, ms));
-    } else if (kind == QLatin1String("keyevent")) {
-        const int keycode = num("keycode", 4);
+    } else if (kind == QLatin1String("keyevent")) {   // 앱플레이어 키입력 (동작 / 키 입력 / 유지시간)
+        const QString shortcut = p.value(QStringLiteral("shortcut")).toString().trimmed();
+        const int holdMs = qMax(0, num("hold_ms", 60));
+        if (!shortcut.isEmpty()) {
+            const int scKeycode = num("shortcut_keycode", 0);
+            const bool scCtrl = p.value(QStringLiteral("shortcut_ctrl")).toBool();
+            const bool scAlt = p.value(QStringLiteral("shortcut_alt")).toBool();
+            const bool scShift = p.value(QStringLiteral("shortcut_shift")).toBool();
+            if (scKeycode <= 0) {
+                emit log(KR("[WARN] 지원하지 않는 키라 건너뜁니다: ") + shortcut);
+                return;
+            }
+            QString failReason;
+            if (backend_->sendHostKeyInput(scKeycode, scCtrl, scAlt, scShift, holdMs, &failReason)) {
+                emit log(KR("[ACTION] 앱플레이어 키입력: %1 (%2ms)").arg(shortcut).arg(holdMs));
+                return;
+            }
+            emit log(KR("[WARN] 호스트 키 전송 실패(%1): %2").arg(shortcut, failReason));
+            QList<int> codes;
+            if (scCtrl) codes << kKeyCodeCtrl;
+            if (scAlt) codes << kKeyCodeAlt;
+            if (scShift) codes << kKeyCodeShift;
+            if (codes.isEmpty()) {
+                backend_->keyevent(scKeycode);
+                emit log(KR("[ACTION] 앱플레이어 입력 (단축키/ADB): ") + shortcut);
+            } else {
+                codes << scKeycode;
+                if (backend_->keyCombination(codes)) emit log(KR("[ACTION] 앱플레이어 입력 (단축키/ADB): ") + shortcut);
+                else emit log(KR("[WARN] 앱플레이어 창을 찾지 못했고 ADB 조합 키도 지원되지 않습니다: ") + shortcut);
+            }
+            return;
+        }
+        const int keycode = num("keycode", 0);
+        if (keycode <= 0) {
+            emit log(KR("[ACTION] 앱플레이어 입력: 없음 (건너뜀)"));
+            return;
+        }
         QString keyName = p.value(QStringLiteral("key_name")).toString();
-        if (keyName.isEmpty()) keyName = KR("키 %1").arg(keycode);
+        if (keyName.isEmpty()) keyName = keyNameForCode(keycode);
         backend_->keyevent(keycode);
-        emit log(KR("[ACTION] 키 입력: ") + keyName);
+        emit log(KR("[ACTION] 앱플레이어 입력: ") + keyName);
+    }
+    else if (kind == QLatin1String("key_input")) {   // 키 입력 (Ctrl / Alt / Shift 조합 가능)
+        const int keycode = num("keycode", 0);
+        const QString name = keyInputName(p);
+        if (keycode <= 0) {
+            emit log(KR("[WARN] 키가 지정되지 않아 건너뜁니다."));
+            return;
+        }
+        const bool ctrl = p.value(QStringLiteral("ctrl")).toBool();
+        const bool alt = p.value(QStringLiteral("alt")).toBool();
+        const bool shift = p.value(QStringLiteral("shift")).toBool();
+
+        // 앱플레이어 자체 단축키 및 게임 키매핑 대응을 위해 Windows 창으로 먼저 전송
+        if (backend_->sendHostKeyInput(keycode, ctrl, alt, shift, qMax(0, num("hold_ms", 60)))) {
+            emit log(KR("[ACTION] 키 입력 (앱플레이어): ") + name);
+            return;
+        }
+
+        // 앱플레이어 창을 찾지 못한 경우(실제 기기 등) 기존 ADB 방식으로 대체
+        QList<int> codes;
+        if (ctrl) codes << kKeyCodeCtrl;
+        if (alt) codes << kKeyCodeAlt;
+        if (shift) codes << kKeyCodeShift;
+        if (codes.isEmpty()) {
+            backend_->keyevent(keycode);
+            emit log(KR("[ACTION] 키 입력: ") + name);
+        }
+        else {
+            codes << keycode;
+            if (backend_->keyCombination(codes)) emit log(KR("[ACTION] 키 입력: ") + name);
+            else emit log(KR("[WARN] 이 기기는 조합 키(Ctrl/Alt/Shift) 입력을 지원하지 않아 건너뜁니다 (Android 12 이상 필요): ") + name);
+        }
     } else if (kind == QLatin1String("text")) {
         const QString value = p.value(QStringLiteral("text")).toString();
         backend_->text(value);

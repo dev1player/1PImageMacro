@@ -9,33 +9,19 @@ const QList<QPair<QString, QString>>& actionKinds() {
     static const QList<QPair<QString, QString>> kinds = {
         {QStringLiteral("click_center"), KR("이미지 중앙 클릭")}, {QStringLiteral("click_xy"), KR("좌표 클릭")},
         {QStringLiteral("hold"), KR("홀드")},                      {QStringLiteral("swipe"), KR("스와이프 / 드래그")},
-        {QStringLiteral("wait"), KR("대기")},                      {QStringLiteral("keyevent"), KR("키 입력")},
-        {QStringLiteral("text"), KR("텍스트 입력")},               {QStringLiteral("enable_target"), KR("활성화")},
-        {QStringLiteral("disable_target"), KR("비활성화")},         {QStringLiteral("stop_macro"), KR("매크로 종료")},
+        {QStringLiteral("wait"), KR("대기")},                      {QStringLiteral("keyevent"), KR("앱플레이어 키입력")},
+        {QStringLiteral("text"), KR("텍스트 입력")},
+        {QStringLiteral("enable_target"), KR("활성화")},           {QStringLiteral("disable_target"), KR("비활성화")},
+        {QStringLiteral("stop_macro"), KR("매크로 종료")},
     };
     return kinds;
 }
 
 QString actionLabel(const QString& type) {
+    if (type == QLatin1String("key_input")) return KR("앱플레이어 키입력");
     for (const auto& k : actionKinds())
         if (k.first == type) return k.second;
     return type;
-}
-
-const QList<QPair<QString, int>>& keyEventList() {
-    static const QList<QPair<QString, int>> keys = {
-        {KR("뒤로가기"), 4},        {KR("홈"), 3},           {KR("엔터"), 66},        {KR("메뉴"), 82},
-        {KR("최근 앱"), 187},       {KR("삭제 / 백스페이스"), 67}, {KR("탭"), 61},     {QStringLiteral("ESC"), 111},
-        {KR("볼륨 +"), 24},         {KR("볼륨 -"), 25},      {KR("전원"), 26},        {KR("방향키 위"), 19},
-        {KR("방향키 아래"), 20},    {KR("방향키 왼쪽"), 21}, {KR("방향키 오른쪽"), 22}, {KR("방향키 확인"), 23},
-    };
-    return keys;
-}
-
-QString keyNameForCode(int code) {
-    for (const auto& k : keyEventList())
-        if (k.second == code) return k.first;
-    return KR("키 %1").arg(code);
 }
 
 ActionListWidget::ActionListWidget(QWidget* parent) : QListWidget(parent) {

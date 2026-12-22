@@ -1,8 +1,10 @@
 #pragma once
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QKeySequenceEdit>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -136,6 +138,8 @@ private:
     void resolveTargets(QList<QJsonObject>& resolved, QStringList& unknown) const;
     void pickCoordinates();
     void acceptAction();
+    bool eventFilter(QObject* obj, QEvent* event) override;
+    void selectSpinBoxNumber(QSpinBox* spin);
 
     AdbBackend* backend_;
     QList<TargetOption> targetOptions_;
@@ -150,7 +154,10 @@ private:
     QLabel* coordLabel_;
     QPushButton* coordPick_;
     QSpinBox* duration_;
-    QComboBox* keyCombo_;
+    QComboBox* keyCombo_;                     // 앱플레이어 키입력: 동작
+    QKeySequenceEdit* appPlayerShortcutEdit_; // 앱플레이어 키입력: 키 입력
+    QSpinBox* holdDuration_;                  // 앱플레이어 키입력: 유지시간 (기본 60ms)
+    QLabel* appPlayerShortcutHint_;
     QLineEdit* textInput_;
     QWidget* targetWidget_;
     QLineEdit* targetText_;

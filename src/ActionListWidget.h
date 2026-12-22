@@ -9,11 +9,9 @@
 
 constexpr int ROLE_DATA = Qt::UserRole + 1;
 
-// 액션 종류(표시 순서 유지)와 키 입력 목록
+// 액션 종류(표시 순서 유지)
 const QList<QPair<QString, QString>>& actionKinds();      // (type, 표시 이름)
 QString actionLabel(const QString& type);
-const QList<QPair<QString, int>>& keyEventList();          // (이름, keycode)
-QString keyNameForCode(int code);
 
 class ActionListWidget : public QListWidget {
     Q_OBJECT

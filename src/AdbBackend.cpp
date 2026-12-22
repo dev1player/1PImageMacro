@@ -16,7 +16,14 @@
 #include <vector>
 
 #ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#include <tlhelp32.h>
+#include <iphlpapi.h>
 #endif
 
 namespace {
@@ -309,7 +316,9 @@ QStringList AdbBackend::listDevices() {
     QStringList out;
     for (const QString& line : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
         const QStringList parts = line.trimmed().split(QLatin1Char('\t'), Qt::SkipEmptyParts);
-        if (!parts.isEmpty()) out << parts.first().trimmed();
+        if (parts.size() >= 2 && parts[1].trimmed() == QLatin1String("device")) {
+            out << parts.first().trimmed();
+        }
     }
     return out;
 }
@@ -318,22 +327,63 @@ QString AdbBackend::connectDevice(const QString& endpointIn) {
     const QString endpoint = endpointIn.trimmed();
     if (endpoint.isEmpty()) throw AdbError(KR("연결할 ADB 디바이스/endpoint를 입력하세요."));
 
-    if (endpoint.contains(QLatin1Char(':')) && !endpoint.startsWith(QLatin1String("emulator-"))) {
-        const int idx = endpoint.lastIndexOf(QLatin1Char(':'));
+    auto isTcpEndpoint = [](const QString& ep) {
+        if (!ep.contains(QLatin1Char(':')) || ep.startsWith(QLatin1String("emulator-"))) return false;
         bool ok = false;
-        endpoint.mid(idx + 1).toInt(&ok);
-        if (ok) hostQuery(QStringLiteral("host:connect:") + endpoint);
+        ep.mid(ep.lastIndexOf(QLatin1Char(':')) + 1).toInt(&ok);
+        return ok;
+    };
+
+    // 이전 연결 정보 및 캐시(PID/HWND/시리얼) 초기화
+    QString prevSerial;
+    {
+        QMutexLocker lock(&mutex_);
+        prevSerial = serial_;
+        serial_.clear();
+        targetProcessName_.clear();
+        targetPid_ = 0;
+        targetWindowTitle_.clear();
+        targetHwnd_ = 0;
     }
+    if (!prevSerial.isEmpty() && isTcpEndpoint(prevSerial)) {
+        try { hostQuery(QStringLiteral("host:disconnect:") + prevSerial); } catch (const AdbError&) {}
+    }
+
+    // 같은 포트로 다른 앱플레이어에 재연결할 때 stale/offline 세션 제거 후 연결
+    if (isTcpEndpoint(endpoint)) {
+        if (endpoint != prevSerial) {
+            try { hostQuery(QStringLiteral("host:disconnect:") + endpoint); } catch (const AdbError&) {}
+        }
+        hostQuery(QStringLiteral("host:connect:") + endpoint);
+    }
+
     const QStringList devices = listDevices();
     if (!devices.contains(endpoint)) throw AdbError(KR("ADB 디바이스 연결 실패: ") + endpoint);
-    QMutexLocker lock(&mutex_);
-    serial_ = endpoint;
-    return serial_;
+
+    {
+        QMutexLocker lock(&mutex_);
+        serial_ = endpoint;
+    }
+
+    // 실제 화면 캡처가 가능한지 즉시 검증
+    try {
+        screencap();
+    } catch (const AdbError& exc) {
+        disconnectDevice();
+        throw AdbError(KR("연결은 감지되었지만 화면 캡처에 실패했습니다.\n") + exc.message);
+    }
+
+    detectPlayerProcess(endpoint);
+    return endpoint;
 }
 
 void AdbBackend::disconnectDevice() {
     QMutexLocker lock(&mutex_);
     serial_.clear();
+    targetProcessName_.clear();
+    targetPid_ = 0;
+    targetWindowTitle_.clear();
+    targetHwnd_ = 0;
 }
 
 bool AdbBackend::hasDevice() const {
@@ -344,6 +394,21 @@ bool AdbBackend::hasDevice() const {
 QString AdbBackend::deviceSerial() const {
     QMutexLocker lock(&mutex_);
     return serial_;
+}
+
+QString AdbBackend::targetProcessName() const {
+    QMutexLocker lock(&mutex_);
+    return targetProcessName_;
+}
+
+quint32 AdbBackend::targetPid() const {
+    QMutexLocker lock(&mutex_);
+    return targetPid_;
+}
+
+QString AdbBackend::targetWindowTitle() const {
+    QMutexLocker lock(&mutex_);
+    return targetWindowTitle_;
 }
 
 cv::Mat AdbBackend::screencap() {
@@ -366,6 +431,430 @@ void AdbBackend::swipe(int x1, int y1, int x2, int y2, int durationMs) {
 }
 
 void AdbBackend::keyevent(int keycode) { shell(QStringLiteral("input keyevent %1").arg(keycode)); }
+
+bool AdbBackend::keyCombination(const QList<int>& keycodes) {
+    QStringList args;
+    for (int code : keycodes) args << QString::number(code);
+    const QString out = QString::fromUtf8(deviceExec(QStringLiteral("shell"), QStringLiteral("input keycombination ") + args.join(QLatin1Char(' ')), 15000));
+    // 지원하지 않는 안드로이드에서는 "Unknown command" / usage 안내가 출력된다
+    return !(out.contains(QLatin1String("Unknown command")) || out.contains(QLatin1String("Error")) || out.contains(QLatin1String("Usage")));
+}
+
+#ifdef Q_OS_WIN
+namespace {
+
+    WORD androidKeyToVk(int code) {
+        if (code >= 29 && code <= 54) return static_cast<WORD>('A' + (code - 29));      // A-Z
+        if (code >= 7 && code <= 16) return static_cast<WORD>('0' + (code - 7));        // 0-9
+        if (code >= 131 && code <= 142) return static_cast<WORD>(VK_F1 + (code - 131)); // F1-F12
+        if (code >= 144 && code <= 153) return static_cast<WORD>(VK_NUMPAD0 + (code - 144));
+        switch (code) {
+        case 66: return VK_RETURN;
+        case 62: return VK_SPACE;
+        case 61: return VK_TAB;
+        case 67: return VK_BACK;
+        case 112: return VK_DELETE;
+        case 111: return VK_ESCAPE;
+        case 124: return VK_INSERT;
+        case 122: return VK_HOME;
+        case 123: return VK_END;
+        case 92: return VK_PRIOR;
+        case 93: return VK_NEXT;
+        case 19: return VK_UP;
+        case 20: return VK_DOWN;
+        case 21: return VK_LEFT;
+        case 22: return VK_RIGHT;
+        case 68: return VK_OEM_3;      // `
+        case 69: return VK_OEM_MINUS;  // -
+        case 70: return VK_OEM_PLUS;   // =
+        case 71: return VK_OEM_4;      // [
+        case 72: return VK_OEM_6;      // ]
+        case 73: return VK_OEM_5;      // backslash
+        case 74: return VK_OEM_1;      // semicolon
+        case 75: return VK_OEM_7;      // '
+        case 55: return VK_OEM_COMMA;  // ,
+        case 56: return VK_OEM_PERIOD; // .
+        case 76: return VK_OEM_2;      // /
+        case 115: return VK_CAPITAL;
+        case 116: return VK_SCROLL;
+        case 120: return VK_SNAPSHOT;
+        case 121: return VK_PAUSE;
+        case 143: return VK_NUMLOCK;
+        case 154: return VK_DIVIDE;
+        case 155: return VK_MULTIPLY;
+        case 156: return VK_SUBTRACT;
+        case 157: return VK_ADD;
+        case 158: return VK_DECIMAL;
+        case 160: return VK_RETURN;
+        default: return 0;
+        }
+    }
+
+    bool isExtendedVk(WORD vk) {
+        switch (vk) {
+        case VK_RMENU: case VK_RCONTROL:
+        case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END:
+        case VK_PRIOR: case VK_NEXT: case VK_LEFT: case VK_UP:
+        case VK_RIGHT: case VK_DOWN: case VK_DIVIDE: case VK_NUMLOCK:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    QStringList playerProcessNames(const QString& playerKey) {
+        if (playerKey == QLatin1String("bluestacks")) return { QStringLiteral("HD-Player.exe"), QStringLiteral("Bluestacks.exe") };
+        if (playerKey == QLatin1String("ldplayer")) return { QStringLiteral("dnplayer.exe") };
+        if (playerKey == QLatin1String("mumu")) return {
+            QStringLiteral("MuMuPlayer.exe"), QStringLiteral("MuMuPlayer12.exe"),
+            QStringLiteral("MuMuNxDevice.exe"), QStringLiteral("MuMuNxMain.exe"),
+            QStringLiteral("NemuPlayer.exe")
+        };
+        if (playerKey == QLatin1String("nox")) return { QStringLiteral("Nox.exe") };
+        if (playerKey == QLatin1String("memu")) return { QStringLiteral("MEmu.exe") };
+        return {
+            QStringLiteral("HD-Player.exe"), QStringLiteral("Bluestacks.exe"),
+            QStringLiteral("dnplayer.exe"),
+            QStringLiteral("MuMuPlayer.exe"), QStringLiteral("MuMuPlayer12.exe"),
+            QStringLiteral("MuMuNxDevice.exe"), QStringLiteral("MuMuNxMain.exe"),
+            QStringLiteral("NemuPlayer.exe"),
+            QStringLiteral("Nox.exe"), QStringLiteral("MEmu.exe")
+        };
+    }
+
+    int parseEndpointPort(const QString& endpoint) {
+        const QString ep = endpoint.trimmed();
+        if (ep.startsWith(QLatin1String("emulator-"))) {
+            bool ok = false;
+            const int base = ep.mid(9).toInt(&ok);
+            return ok ? base + 1 : 0;   // emulator-5554 -> ADB port 5555
+        }
+        const int idx = ep.lastIndexOf(QLatin1Char(':'));
+        if (idx >= 0) {
+            bool ok = false;
+            const int port = ep.mid(idx + 1).toInt(&ok);
+            return ok ? port : 0;
+        }
+        return 0;
+    }
+
+    struct ProcInfo {
+        DWORD pid = 0;
+        DWORD parentPid = 0;
+        QString exeName;
+    };
+
+    QHash<DWORD, ProcInfo> snapshotProcesses() {
+        QHash<DWORD, ProcInfo> map;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return map;
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                ProcInfo info;
+                info.pid = pe.th32ProcessID;
+                info.parentPid = pe.th32ParentProcessID;
+                info.exeName = QString::fromWCharArray(pe.szExeFile);
+                map.insert(info.pid, info);
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+        return map;
+    }
+
+    QList<DWORD> findPidsByPort(int port) {
+        QList<DWORD> pids;
+        if (port <= 0) return pids;
+        using GetExtTcpTableFn = DWORD(WINAPI*)(PVOID, PDWORD, BOOL, ULONG, TCP_TABLE_CLASS, ULONG);
+        HMODULE mod = LoadLibraryW(L"iphlpapi.dll");
+        if (!mod) return pids;
+        auto fn = reinterpret_cast<GetExtTcpTableFn>(GetProcAddress(mod, "GetExtendedTcpTable"));
+        if (!fn) {
+            FreeLibrary(mod);
+            return pids;
+        }
+
+        DWORD size = 0;
+        if (fn(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) == ERROR_INSUFFICIENT_BUFFER && size > 0) {
+            std::vector<BYTE> buf(size);
+            if (fn(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) == NO_ERROR) {
+                auto* table = reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(buf.data());
+                for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+                    const auto& row = table->table[i];
+                    const int localPort = ntohs(static_cast<u_short>(row.dwLocalPort));
+                    if (localPort == port && row.dwOwningPid != 0 && !pids.contains(row.dwOwningPid)) {
+                        if (row.dwState == MIB_TCP_STATE_LISTEN) pids.prepend(row.dwOwningPid);
+                        else pids.append(row.dwOwningPid);
+                    }
+                }
+            }
+        }
+        FreeLibrary(mod);
+        return pids;
+    }
+
+    HWND findLargestWindowForPids(const QSet<DWORD>& pids) {
+        if (pids.isEmpty()) return nullptr;
+        struct SearchCtx {
+            const QSet<DWORD>* pids;
+            HWND best = nullptr;
+            LONG bestArea = 0;
+        } ctx{ &pids };
+
+        EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<SearchCtx*>(lp);
+            if (!IsWindowVisible(hwnd)) return TRUE;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (!c->pids->contains(pid)) return TRUE;
+            RECT rc{};
+            if (GetWindowRect(hwnd, &rc)) {
+                const LONG w = rc.right - rc.left;
+                const LONG h = rc.bottom - rc.top;
+                if (w < 200 || h < 200) return TRUE;
+                const LONG area = w * h;
+                if (area > c->bestArea) {
+                    c->bestArea = area;
+                    c->best = hwnd;
+                }
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&ctx));
+
+        return ctx.best;
+    }
+
+    QString windowTitleOf(HWND hwnd) {
+        if (!hwnd || !IsWindow(hwnd)) return QString();
+        const int len = GetWindowTextLengthW(hwnd);
+        if (len <= 0) return QString();
+        std::vector<wchar_t> buf(static_cast<size_t>(len) + 1, L'\0');
+        GetWindowTextW(hwnd, buf.data(), len + 1);
+        return QString::fromWCharArray(buf.data()).trimmed();
+    }
+
+    HWND findPlayerWindowByNameList(const QHash<DWORD, ProcInfo>& procs, const QStringList& targets) {
+        QSet<DWORD> targetPids;
+        for (auto it = procs.constBegin(); it != procs.constEnd(); ++it) {
+            for (const QString& t : targets) {
+                if (it.value().exeName.compare(t, Qt::CaseInsensitive) == 0) {
+                    targetPids.insert(it.key());
+                    break;
+                }
+            }
+        }
+        return findLargestWindowForPids(targetPids);
+    }
+
+    HWND findPlayerWindow(const QString& playerKey, const QString& targetProcName, DWORD targetPid, HWND cachedHwnd) {
+        if (cachedHwnd && IsWindow(cachedHwnd) && IsWindowVisible(cachedHwnd)) {
+            DWORD wpid = 0;
+            GetWindowThreadProcessId(cachedHwnd, &wpid);
+            if (targetPid == 0 || wpid == targetPid) return cachedHwnd;
+        }
+        if (targetPid != 0) {
+            HWND h = findLargestWindowForPids(QSet<DWORD>{targetPid});
+            if (h) return h;
+        }
+        const QHash<DWORD, ProcInfo> procs = snapshotProcesses();
+        if (!targetProcName.isEmpty()) {
+            HWND h = findPlayerWindowByNameList(procs, QStringList{targetProcName});
+            if (h) return h;
+        }
+        HWND h = findPlayerWindowByNameList(procs, playerProcessNames(playerKey));
+        if (!h && playerKey != QLatin1String("auto")) {
+            h = findPlayerWindowByNameList(procs, playerProcessNames(QStringLiteral("auto")));
+        }
+        return h;
+    }
+
+    bool sendScanKeyInput(WORD vk, bool up) {
+        INPUT in{};
+        in.type = INPUT_KEYBOARD;
+        in.ki.wVk = 0;
+        in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+        if (in.ki.wScan == 0) return false;
+        in.ki.dwFlags = KEYEVENTF_SCANCODE
+                      | (isExtendedVk(vk) ? KEYEVENTF_EXTENDEDKEY : 0)
+                      | (up ? KEYEVENTF_KEYUP : 0);
+        return SendInput(1, &in, sizeof(INPUT)) == 1;
+    }
+
+    bool forceForegroundWindow(HWND hwnd) {
+        if (!hwnd || !IsWindow(hwnd)) return false;
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+
+        HWND fg = GetForegroundWindow();
+        if (fg == hwnd) return true;
+
+        const DWORD targetTid = GetWindowThreadProcessId(hwnd, nullptr);
+        const DWORD fgTid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+        const DWORD curTid = GetCurrentThreadId();
+
+        bool attachedFg = false;
+        bool attachedTarget = false;
+        if (fgTid && fgTid != curTid) attachedFg = AttachThreadInput(curTid, fgTid, TRUE);
+        if (targetTid && targetTid != curTid) attachedTarget = AttachThreadInput(curTid, targetTid, TRUE);
+
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        SetActiveWindow(hwnd);
+
+        if (attachedTarget) AttachThreadInput(curTid, targetTid, FALSE);
+        if (attachedFg) AttachThreadInput(curTid, fgTid, FALSE);
+
+        for (int i = 0; i < 10; ++i) {
+            if (GetForegroundWindow() == hwnd) return true;
+            Sleep(15);
+        }
+        return GetForegroundWindow() == hwnd;
+    }
+
+} // namespace
+#endif
+
+bool AdbBackend::detectPlayerProcess(const QString& endpoint) {
+#ifdef Q_OS_WIN
+    QString ep = endpoint.trimmed();
+    if (ep.isEmpty()) {
+        QMutexLocker lock(&mutex_);
+        ep = serial_;
+    }
+    const QHash<DWORD, ProcInfo> procs = snapshotProcesses();
+    HWND foundHwnd = nullptr;
+
+    // 1. 연결된 ADB 포트로부터 실제 프로세스(PID) 및 상위 프로세스 체인의 창 탐색
+    const int port = parseEndpointPort(ep);
+    if (port > 0) {
+        const QList<DWORD> portPids = findPidsByPort(port);
+        for (DWORD p : portPids) {
+            // 직접 창이 있는지 확인
+            foundHwnd = findLargestWindowForPids(QSet<DWORD>{p});
+            if (foundHwnd) break;
+            // 백엔드(Headless/VM) 프로세스일 수 있으므로 부모 체인으로 올라가며 창 탐색
+            DWORD cur = p;
+            for (int depth = 0; depth < 6 && procs.contains(cur); ++depth) {
+                const DWORD parent = procs.value(cur).parentPid;
+                if (parent == 0 || parent == cur || !procs.contains(parent)) break;
+                const QString pExe = procs.value(parent).exeName.toLower();
+                if (pExe == QLatin1String("explorer.exe") || pExe == QLatin1String("services.exe") ||
+                    pExe == QLatin1String("svchost.exe") || pExe == QLatin1String("wininit.exe")) {
+                    break;
+                }
+                foundHwnd = findLargestWindowForPids(QSet<DWORD>{parent});
+                if (foundHwnd) break;
+                cur = parent;
+            }
+            if (foundHwnd) break;
+        }
+    }
+
+    // 2. 포트로 창을 못 찾은 경우 알려진 앱플레이어 프로세스 이름으로 탐색
+    if (!foundHwnd) {
+        foundHwnd = findPlayerWindowByNameList(procs, playerProcessNames(playerKey));
+    }
+    if (!foundHwnd && playerKey != QLatin1String("auto")) {
+        foundHwnd = findPlayerWindowByNameList(procs, playerProcessNames(QStringLiteral("auto")));
+    }
+
+    QMutexLocker lock(&mutex_);
+    if (foundHwnd) {
+        DWORD wpid = 0;
+        GetWindowThreadProcessId(foundHwnd, &wpid);
+        targetPid_ = static_cast<quint32>(wpid);
+        targetProcessName_ = procs.contains(wpid) ? procs.value(wpid).exeName : QString();
+        targetWindowTitle_ = windowTitleOf(foundHwnd);
+        targetHwnd_ = reinterpret_cast<quintptr>(foundHwnd);
+        return true;
+    }
+    targetPid_ = 0;
+    targetProcessName_.clear();
+    targetWindowTitle_.clear();
+    targetHwnd_ = 0;
+    return false;
+#else
+    Q_UNUSED(endpoint);
+    return false;
+#endif
+}
+
+bool AdbBackend::sendHostKeyInput(int androidKeycode, bool ctrl, bool alt, bool shift, int holdMs, QString* failReason) {
+    auto fail = [&](const QString& msg) {
+        if (failReason) *failReason = msg;
+        return false;
+    };
+#ifdef Q_OS_WIN
+    const WORD vk = androidKeyToVk(androidKeycode);
+    if (vk == 0) return fail(KR("매핑되지 않은 키코드(%1)").arg(androidKeycode));
+
+    QString savedProc;
+    DWORD savedPid = 0;
+    HWND savedHwnd = nullptr;
+    {
+        QMutexLocker lock(&mutex_);
+        savedProc = targetProcessName_;
+        savedPid = static_cast<DWORD>(targetPid_);
+        savedHwnd = reinterpret_cast<HWND>(targetHwnd_);
+    }
+    HWND hwnd = findPlayerWindow(playerKey, savedProc, savedPid, savedHwnd);
+    if (!hwnd) {
+        return fail(KR("앱플레이어 창을 찾지 못함 (player=%1, proc=%2)").arg(playerKey, savedProc.isEmpty() ? KR("미감지") : savedProc));
+    }
+    {
+        DWORD wpid = 0;
+        GetWindowThreadProcessId(hwnd, &wpid);
+        QMutexLocker lock(&mutex_);
+        targetHwnd_ = reinterpret_cast<quintptr>(hwnd);
+        if (targetPid_ == 0 && wpid != 0) targetPid_ = static_cast<quint32>(wpid);
+    }
+
+    HWND prevFg = GetForegroundWindow();
+    const bool switched = (prevFg != hwnd);
+    if (switched) {
+        if (!forceForegroundWindow(hwnd)) {
+            return fail(KR("창 포커스 전환 실패 (GetLastError=%1, 관리자 권한 확인)").arg(GetLastError()));
+        }
+        Sleep(60);   // WM_SETFOCUS 반영 대기
+    }
+
+    // 앱플레이어 단축키 인식을 위해 조합키를 하드웨어 스캔코드로 순차 Press/Release
+    bool ok = true;
+    DWORD lastErr = 0;
+    auto press = [&](WORD key, int delayMs) {
+        if (!sendScanKeyInput(key, false)) { ok = false; lastErr = GetLastError(); }
+        Sleep(delayMs);
+    };
+    auto release = [&](WORD key, int delayMs) {
+        if (!sendScanKeyInput(key, true)) { ok = false; lastErr = GetLastError(); }
+        Sleep(delayMs);
+    };
+
+    if (ctrl)  press(VK_LCONTROL, 35);
+    if (alt)   press(VK_LMENU, 35);
+    if (shift) press(VK_LSHIFT, 35);
+
+    press(vk, qMax(0, holdMs));
+    release(vk, 35);
+
+    if (shift) release(VK_LSHIFT, 25);
+    if (alt)   release(VK_LMENU, 25);
+    if (ctrl)  release(VK_LCONTROL, 25);
+
+    if (switched && prevFg && IsWindow(prevFg)) {
+        Sleep(25);
+        forceForegroundWindow(prevFg);
+    }
+    if (!ok) return fail(KR("SendInput 실패 (GetLastError=%1, 관리자 권한 확인)").arg(lastErr));
+    return true;
+#else
+    Q_UNUSED(androidKeycode);
+    Q_UNUSED(ctrl);
+    Q_UNUSED(alt);
+    Q_UNUSED(shift);
+    return fail(KR("Windows 전용 기능"));
+#endif
+}
 
 void AdbBackend::text(const QString& value) {
     QString escaped = value;

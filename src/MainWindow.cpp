@@ -494,6 +494,18 @@ void MainWindow::loadAppSettings() {
 
 void MainWindow::updateAdbStatus() { playerSettingsBtn_->setToolTip(backend_.adbStatus()); }
 
+void MainWindow::updateConnectButtonState(bool connected) {
+    if (!connectBtn_) return;
+    if (connected) {
+        connectBtn_->setStyleSheet(QStringLiteral(
+            "QPushButton { background-color: #2e7d32; color: white; border: 1px solid #1b5e20; }"
+            "QPushButton:hover { background-color: #388e3c; }"
+            "QPushButton:pressed { background-color: #1b5e20; }"));
+    } else {
+        connectBtn_->setStyleSheet(QString());
+    }
+}
+
 QString MainWindow::selectedPlayerKey() const { return playerKey_.isEmpty() ? QStringLiteral("auto") : playerKey_; }
 
 void MainWindow::showPlayerAdbSettings() {
@@ -514,6 +526,8 @@ void MainWindow::showPlayerAdbSettings() {
         playerKey_ = result.playerKey;
         deviceEndpoint_ = result.endpoint;
         backend_.setPlayer(playerKey_);
+        backend_.disconnectDevice();
+        updateConnectButtonState(false);
         settings_.setValue(QStringLiteral("player/type"), playerKey_);
         settings_.setValue(QStringLiteral("player/endpoint"), deviceEndpoint_);
         updateAdbStatus();
@@ -556,10 +570,20 @@ void MainWindow::connectDevice() {
         settings_.setValue(QStringLiteral("player/type"), playerKey_);
         settings_.setValue(QStringLiteral("player/endpoint"), deviceEndpoint_);
         updateAdbStatus();
-        writeLog(KR("[INFO] %1 연결 완료: %2").arg(playerName, serial));
-        QMessageBox::information(this, KR("연결"), KR("앱플레이어: %1\n연결되었습니다.\n%2").arg(playerName, serial));
+        updateConnectButtonState(true);
+        const QString procName = backend_.targetProcessName();
+        const quint32 procPid = backend_.targetPid();
+        const QString procInfo = procName.isEmpty()
+                                     ? KR("미감지 (실행 시 재탐색)")
+                                     : QStringLiteral("%1 (PID %2)").arg(procName).arg(procPid);
+        writeLog(KR("[INFO] %1 연결 완료: %2 / 프로세스: %3").arg(playerName, serial, procInfo));
+        QMessageBox::information(this, KR("연결"),
+                                 KR("앱플레이어: %1\n연결되었습니다.\n%2\n프로세스: %3").arg(playerName, serial, procInfo));
     } catch (const std::exception& exc) {
-        QMessageBox::critical(this, KR("연결 실패"), exceptionText(exc));
+        backend_.disconnectDevice();
+        updateConnectButtonState(false);
+        QMessageBox::critical(this, KR("연결 실패"),
+                              exceptionText(exc) + KR("\n\n앱플/ADB 설정을 확인해주세요."));
     }
 }
 
@@ -1123,10 +1147,17 @@ QString MainWindow::actionSummary(const MacroAction& action) const {
         return QStringLiteral("(%1,%2) → (%3,%4) / %5ms").arg(n("x1", 0)).arg(n("y1", 0)).arg(n("x2", 0)).arg(n("y2", 0)).arg(n("duration_ms", 300));
     if (t == QLatin1String("wait")) return QStringLiteral("%1ms").arg(n("duration_ms", 500));
     if (t == QLatin1String("keyevent")) {
-        const int code = n("keycode", 4);
+        const QString shortcut = p.value(QStringLiteral("shortcut")).toString().trimmed();
+        if (!shortcut.isEmpty()) {
+            const int holdMs = qMax(0, n("hold_ms", 60));
+            return holdMs == 60 ? shortcut : QStringLiteral("%1 / %2ms").arg(shortcut).arg(holdMs);
+        }
+        const int code = n("keycode", 0);
+        if (code <= 0) return KR("없음");
         const QString name = p.value(QStringLiteral("key_name")).toString();
         return name.isEmpty() ? keyNameForCode(code) : name;
     }
+    if (t == QLatin1String("key_input")) return keyInputName(p);
     if (t == QLatin1String("text")) return p.value(QStringLiteral("text")).toString();
     if (t == QLatin1String("enable_target") || t == QLatin1String("disable_target")) {
         const QJsonValue targets = p.value(QStringLiteral("targets"));
@@ -1256,8 +1287,11 @@ void MainWindow::startMacro() {
         try {
             if (deviceEndpoint_.isEmpty()) refreshDevices(true);
             backend_.connectDevice(deviceEndpoint_.trimmed());
+            updateConnectButtonState(true);
         } catch (const std::exception& exc) {
-            QMessageBox::warning(this, KR("실행"), KR("디바이스 연결에 실패했습니다.\n\n") + exceptionText(exc));
+            updateConnectButtonState(false);
+            QMessageBox::warning(this, KR("실행"),
+                                 KR("디바이스 연결에 실패했습니다.\n\n") + exceptionText(exc) + KR("\n\n앱플/ADB 설정을 확인해주세요."));
             return;
         }
     }

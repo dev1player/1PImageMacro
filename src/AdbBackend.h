@@ -40,12 +40,18 @@ public:
     void disconnectDevice();
     bool hasDevice() const;
     QString deviceSerial() const;
+    QString targetProcessName() const;
+    quint32 targetPid() const;
+    QString targetWindowTitle() const;
+    bool detectPlayerProcess(const QString& endpoint = QString());
 
     cv::Mat screencap();
     void tap(int x, int y);
     void hold(int x, int y, int durationMs);
     void swipe(int x1, int y1, int x2, int y2, int durationMs = 300);
     void keyevent(int keycode);
+    bool keyCombination(const QList<int>& keycodes);   // Ctrl/Alt/Shift + 키. false = 기기가 지원하지 않음(Android 12 미만)
+    bool sendHostKeyInput(int androidKeycode, bool ctrl, bool alt, bool shift, int holdMs = 60, QString* failReason = nullptr);   // Windows 앱플레이어 창 직접 입력
     void text(const QString& value);
 
     QString manualAdbPath;
@@ -65,5 +71,9 @@ private:
     int port_;
     bool serverStarted_ = false;
     QString serial_;
+    QString targetProcessName_;
+    quint32 targetPid_ = 0;
+    QString targetWindowTitle_;
+    quintptr targetHwnd_ = 0;
     mutable QMutex mutex_;
 };

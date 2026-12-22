@@ -6,12 +6,13 @@
       "displayName": "Release x64",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/out/build",
-      "architecture": { "value": "x64", "strategy": "external" },
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake",
-        "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
-        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}"
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static-md"
       }
     }
   ]

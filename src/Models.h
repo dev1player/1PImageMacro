@@ -20,6 +20,20 @@ struct MacroAction {
     static MacroAction fromJson(const QJsonObject& d);
 };
 
+// ---- 키 정의 (Android KEYCODE) ----
+struct KeyDef {
+    QString name;    // 화면 표시 이름
+    int code = 0;    // Android KEYCODE_*
+    int qtKey = 0;   // 키보드로 눌러서 입력할 때 대응하는 Qt::Key (없으면 0)
+};
+const QList<KeyDef>& systemKeyList();     // 앱플레이어 입력: 뒤로가기 / 홈 / 최근 앱 / 볼륨 ...
+const QList<KeyDef>& keyboardKeyList();   // 키 입력: 문자 / 숫자 / F키 / 방향키 / 숫자패드 ...
+QString keyNameForCode(int code);
+QString keyInputName(const QJsonObject& params);   // 예: "Ctrl + Shift + A"
+constexpr int kKeyCodeCtrl = 113;    // KEYCODE_CTRL_LEFT
+constexpr int kKeyCodeAlt = 57;      // KEYCODE_ALT_LEFT
+constexpr int kKeyCodeShift = 59;    // KEYCODE_SHIFT_LEFT
+
 struct MacroItem {
     QString name;
     QString itemType = QStringLiteral("image");  // image | empty

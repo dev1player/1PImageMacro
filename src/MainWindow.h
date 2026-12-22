@@ -54,6 +54,7 @@ private:
     // ----- 설정 / 장치 -----
     void loadAppSettings();
     void updateAdbStatus();
+    void updateConnectButtonState(bool connected);
     void showPlayerAdbSettings();
     QString selectedPlayerKey() const;
     QStringList refreshDevices(bool silent = false);

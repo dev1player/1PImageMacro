@@ -185,7 +185,7 @@ QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: @DOWN@; width: 10px; h
 QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled { image: @UP_D@; }
 QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled { image: @DOWN_D@; }
 
-QComboBox { padding-right: 22px; }
+QComboBox { padding-right: 22px; combobox-popup: 0; }
 QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 20px; border: none; background: transparent; }
 QComboBox::down-arrow { image: @DOWN@; width: 10px; height: 10px; }
 QComboBox::down-arrow:disabled { image: @DOWN_D@; }

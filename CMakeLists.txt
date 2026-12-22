@@ -1,4 +1,35 @@
 cmake_minimum_required(VERSION 3.21)
+
+# vcpkg 툴체인 자동 감지 (환경 변수 우선 -> Visual Studio 내장 경로 자동 탐색)
+if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+    if(DEFINED ENV{VCPKG_INSTALLATION_ROOT} AND EXISTS "$ENV{VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake")
+        set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "Vcpkg toolchain file")
+    elseif(DEFINED ENV{VCPKG_ROOT} AND EXISTS "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
+        set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "Vcpkg toolchain file")
+    else()
+        # 로컬 Visual Studio 내장 vcpkg 경로 자동 탐색
+        file(GLOB _vs_vcpkg "C:/Program Files/Microsoft Visual Studio/*/*/VC/vcpkg/scripts/buildsystems/vcpkg.cmake")
+        if(_vs_vcpkg)
+            list(GET _vs_vcpkg 0 _first_vcpkg)
+            set(CMAKE_TOOLCHAIN_FILE "${_first_vcpkg}" CACHE FILEPATH "Vcpkg toolchain file")
+        endif()
+    endif()
+endif()
+
+# Qt 경로 자동 감지 (환경 변수 우선 -> C:/Qt 최신 버전 자동 탐색)
+if(NOT DEFINED CMAKE_PREFIX_PATH)
+    if(DEFINED ENV{QT_ROOT_DIR} AND EXISTS "$ENV{QT_ROOT_DIR}")
+        set(CMAKE_PREFIX_PATH "$ENV{QT_ROOT_DIR}" CACHE PATH "Qt prefix path")
+    else()
+        file(GLOB _local_qt "C:/Qt/6.*/msvc*")
+        if(_local_qt)
+            list(SORT _local_qt ORDER DESCENDING)
+            list(GET _local_qt 0 _first_qt)
+            set(CMAKE_PREFIX_PATH "${_first_qt}" CACHE PATH "Qt prefix path")
+        endif()
+    endif()
+endif()
+
 project(ImageMacroQt VERSION 1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -30,7 +61,9 @@ add_executable(ImageMacro WIN32
     resources.qrc
 )
 if(WIN32)
-    target_sources(ImageMacro PRIVATE resources/app_icon.rc)
+    target_sources(ImageMacro PRIVATE 
+        resources/app_icon.rc
+    )
 endif()
 set_target_properties(ImageMacro PROPERTIES OUTPUT_NAME "1PImageMacro")
 

@@ -4,8 +4,10 @@
 #include "Common.h"
 #include "ImageIO.h"
 
+#include <QCheckBox>
 #include <QCompleter>
 #include <QDialogButtonBox>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -17,10 +19,12 @@
 #include <QPixmap>
 #include <QScrollArea>
 #include <QSet>
+#include <QTimer>
 #include <QShowEvent>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QVBoxLayout>
+#include <QAbstractItemView>
 
 // ---------------------------------------------------------------- FitDialog / LogWindow
 void FitDialog::showEvent(QShowEvent* event) {
@@ -354,6 +358,33 @@ void RoiNumberDialog::acceptValues() {
 }
 
 // ---------------------------------------------------------------- ActionDialog
+namespace {
+// Shift 를 누른 상태로 입력되는 기호는 (기본 키 + Shift) 로 환산한다. 예: '!' → '1' + Shift
+int baseKeyForShifted(int qtKey, bool* shifted) {
+    struct Pair { int from, to; };
+    static const Pair table[] = {
+        {int(Qt::Key_Exclam), int(Qt::Key_1)},          {int(Qt::Key_At), int(Qt::Key_2)},
+        {int(Qt::Key_NumberSign), int(Qt::Key_3)},      {int(Qt::Key_Dollar), int(Qt::Key_4)},
+        {int(Qt::Key_Percent), int(Qt::Key_5)},         {int(Qt::Key_AsciiCircum), int(Qt::Key_6)},
+        {int(Qt::Key_Ampersand), int(Qt::Key_7)},       {int(Qt::Key_Asterisk), int(Qt::Key_8)},
+        {int(Qt::Key_ParenLeft), int(Qt::Key_9)},       {int(Qt::Key_ParenRight), int(Qt::Key_0)},
+        {int(Qt::Key_Underscore), int(Qt::Key_Minus)},  {int(Qt::Key_Plus), int(Qt::Key_Equal)},
+        {int(Qt::Key_BraceLeft), int(Qt::Key_BracketLeft)}, {int(Qt::Key_BraceRight), int(Qt::Key_BracketRight)},
+        {int(Qt::Key_Bar), int(Qt::Key_Backslash)},     {int(Qt::Key_Colon), int(Qt::Key_Semicolon)},
+        {int(Qt::Key_QuoteDbl), int(Qt::Key_Apostrophe)}, {int(Qt::Key_Less), int(Qt::Key_Comma)},
+        {int(Qt::Key_Greater), int(Qt::Key_Period)},    {int(Qt::Key_Question), int(Qt::Key_Slash)},
+        {int(Qt::Key_AsciiTilde), int(Qt::Key_QuoteLeft)}, {int(Qt::Key_Backtab), int(Qt::Key_Tab)},
+    };
+    for (const Pair& p : table) {
+        if (p.from == qtKey) {
+            *shifted = true;
+            return p.to;
+        }
+    }
+    return qtKey;
+}
+}  // namespace
+
 ActionDialog::ActionDialog(const std::optional<MacroAction>& action, AdbBackend* backend,
                            const QList<TargetOption>& targetOptions, QWidget* parent)
     : FitDialog(parent), backend_(backend), targetOptions_(targetOptions) {
@@ -424,11 +455,36 @@ ActionDialog::ActionDialog(const std::optional<MacroAction>& action, AdbBackend*
     duration_->setSuffix(QStringLiteral(" ms"));
     duration_->setValue(500);
     duration_->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    duration_->installEventFilter(this);
+    if (QLineEdit* le = duration_->findChild<QLineEdit*>()) le->installEventFilter(this);
     form_->addRow(KR("시간"), duration_);
 
+    // 앱플레이어 키입력: 동작 / 키 입력 / 유지시간
     keyCombo_ = new QComboBox;
-    for (const auto& k : keyEventList()) keyCombo_->addItem(k.first, k.second);
-    form_->addRow(KR("키 입력"), keyCombo_);
+    keyCombo_->addItem(KR("없음"), 0);
+    for (const KeyDef& k : systemKeyList()) keyCombo_->addItem(k.name, k.code);
+    form_->addRow(KR("동작"), keyCombo_);
+
+    appPlayerShortcutEdit_ = new QKeySequenceEdit;
+    appPlayerShortcutEdit_->setClearButtonEnabled(true);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    appPlayerShortcutEdit_->setMaximumSequenceLength(1);
+#endif
+    form_->addRow(KR("키 입력"), appPlayerShortcutEdit_);
+
+    holdDuration_ = new QSpinBox;
+    holdDuration_->setRange(0, 600000);
+    holdDuration_->setSuffix(QStringLiteral(" ms"));
+    holdDuration_->setValue(60);
+    holdDuration_->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    holdDuration_->installEventFilter(this);
+    if (QLineEdit* le = holdDuration_->findChild<QLineEdit*>()) le->installEventFilter(this);
+    form_->addRow(KR("유지시간"), holdDuration_);
+
+    appPlayerShortcutHint_ = new QLabel(KR("키 입력은 유지시간(ms)만큼 눌렀다 떼어 앱플레이어 창에 전송합니다. 1회만 입력할 거면 기본값으로 해보세요."));
+    appPlayerShortcutHint_->setWordWrap(true);
+    appPlayerShortcutHint_->setProperty("muted", true);
+    form_->addRow(appPlayerShortcutHint_);
 
     textInput_ = new QLineEdit;
     form_->addRow(KR("텍스트"), textInput_);
@@ -474,15 +530,24 @@ ActionDialog::ActionDialog(const std::optional<MacroAction>& action, AdbBackend*
 
     kindList_->setCurrentRow(selectedRow);
     duration_->setValue(p.value(QStringLiteral("duration_ms")).toInt(500));
-    const int keycode = p.value(QStringLiteral("keycode")).toInt(4);
-    int keyIdx = keyCombo_->findData(keycode);
-    if (keyIdx < 0) {
-        QString fallback = p.value(QStringLiteral("key_name")).toString();
-        if (fallback.isEmpty()) fallback = KR("키 %1").arg(keycode);
-        keyCombo_->addItem(fallback, keycode);
-        keyIdx = keyCombo_->count() - 1;
+    if (action_.type == QLatin1String("keyevent")) {
+        holdDuration_->setValue(qMax(0, p.value(QStringLiteral("hold_ms")).toInt(60)));
+        const QString shortcutStr = p.value(QStringLiteral("shortcut")).toString().trimmed();
+        if (!shortcutStr.isEmpty()) {
+            appPlayerShortcutEdit_->setKeySequence(QKeySequence::fromString(shortcutStr, QKeySequence::PortableText));
+            keyCombo_->setCurrentIndex(0);   // 키 입력이 있으면 동작은 '없음'
+        } else {
+            const int keycode = p.value(QStringLiteral("keycode")).toInt(0);
+            int keyIdx = keyCombo_->findData(keycode);
+            if (keyIdx < 0 && keycode > 0) {   // 목록에 없는 코드는 이름을 붙여 그대로 보존한다
+                QString fallback = p.value(QStringLiteral("key_name")).toString();
+                if (fallback.isEmpty()) fallback = keyNameForCode(keycode);
+                keyCombo_->addItem(fallback, keycode);
+                keyIdx = keyCombo_->count() - 1;
+            }
+            keyCombo_->setCurrentIndex(keyIdx >= 0 ? keyIdx : 0);
+        }
     }
-    keyCombo_->setCurrentIndex(keyIdx);
     textInput_->setText(p.value(QStringLiteral("text")).toString());
 
     QStringList initialNames;
@@ -505,6 +570,9 @@ ActionDialog::ActionDialog(const std::optional<MacroAction>& action, AdbBackend*
 
     connect(kindList_, &QListWidget::currentRowChanged, this, [this](int) { updateVisibility(); });
     connect(coordPick_, &QPushButton::clicked, this, &ActionDialog::pickCoordinates);
+    connect(appPlayerShortcutEdit_, &QKeySequenceEdit::keySequenceChanged, this, [this](const QKeySequence& seq) {
+        if (!seq.isEmpty()) keyCombo_->setCurrentIndex(0);   // 단축키 입력 시 '없음'으로 자동 이동
+    });
     connect(targetAddBtn_, &QPushButton::clicked, this, &ActionDialog::addSelectedTarget);
     updateVisibility();
     updateCoordLabel();
@@ -529,12 +597,38 @@ void ActionDialog::updateVisibility() {
     centerInfoLabel_->setVisible(kind == QLatin1String("click_center"));
     setRowVisible(coordWidget_, kind == QLatin1String("click_xy") || kind == QLatin1String("hold") || kind == QLatin1String("swipe"));
     setRowVisible(duration_, kind == QLatin1String("hold") || kind == QLatin1String("swipe") || kind == QLatin1String("wait"));
-    setRowVisible(keyCombo_, kind == QLatin1String("keyevent"));
+    const bool appPlayerInput = kind == QLatin1String("keyevent");
+    setRowVisible(keyCombo_, appPlayerInput);
+    setRowVisible(appPlayerShortcutEdit_, appPlayerInput);
+    setRowVisible(holdDuration_, appPlayerInput);
+    setRowVisible(appPlayerShortcutHint_, appPlayerInput);
     setRowVisible(textInput_, kind == QLatin1String("text"));
     setRowVisible(targetWidget_, kind == QLatin1String("enable_target") || kind == QLatin1String("disable_target"));
     coordPick_->setText(kind == QLatin1String("swipe") ? KR("시작/끝 위치 선택") : KR("화면에서 위치 선택"));
     if ((kind == QLatin1String("click_xy") || kind == QLatin1String("hold")) && points_.size() > 1) points_ = points_.mid(0, 1);
     updateCoordLabel();
+}
+
+void ActionDialog::selectSpinBoxNumber(QSpinBox* spin) {
+    if (!spin) return;
+    QLineEdit* le = spin->findChild<QLineEdit*>();
+    if (!le) return;
+    const int numLen = spin->cleanText().length();
+    le->setSelection(0, numLen);
+}
+
+bool ActionDialog::eventFilter(QObject* obj, QEvent* event) {
+    if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::FocusIn) {
+        for (QSpinBox* spin : {duration_, holdDuration_}) {
+            if (!spin) continue;
+            QLineEdit* le = spin->findChild<QLineEdit*>();
+            if (obj == spin || obj == le) {
+                QTimer::singleShot(0, spin, [this, spin] { selectSpinBoxNumber(spin); });
+                break;
+            }
+        }
+    }
+    return FitDialog::eventFilter(obj, event);
 }
 
 void ActionDialog::updateCoordLabel() {
@@ -676,6 +770,26 @@ MacroAction ActionDialog::getAction() const {
     } else if (kind == QLatin1String("keyevent")) {
         p.insert(QStringLiteral("keycode"), keyCombo_->currentData().toInt());
         p.insert(QStringLiteral("key_name"), keyCombo_->currentText());
+        p.insert(QStringLiteral("hold_ms"), holdDuration_->value());
+        const QKeySequence seq = appPlayerShortcutEdit_->keySequence();
+        if (!seq.isEmpty()) {
+            const QKeyCombination combo = seq[0];
+            bool shifted = false;
+            const int qtKey = baseKeyForShifted(static_cast<int>(combo.key()), &shifted);
+            int scKeycode = 0;
+            for (const KeyDef& k : keyboardKeyList()) {
+                if (k.qtKey == qtKey && qtKey != 0) {
+                    scKeycode = k.code;
+                    break;
+                }
+            }
+            const Qt::KeyboardModifiers mods = combo.keyboardModifiers();
+            p.insert(QStringLiteral("shortcut"), seq.toString(QKeySequence::PortableText));
+            p.insert(QStringLiteral("shortcut_ctrl"), mods.testFlag(Qt::ControlModifier));
+            p.insert(QStringLiteral("shortcut_alt"), mods.testFlag(Qt::AltModifier));
+            p.insert(QStringLiteral("shortcut_shift"), mods.testFlag(Qt::ShiftModifier) || shifted);
+            p.insert(QStringLiteral("shortcut_keycode"), scKeycode);
+        }
     } else if (kind == QLatin1String("text")) {
         p.insert(QStringLiteral("text"), textInput_->text());
     } else if (kind == QLatin1String("enable_target") || kind == QLatin1String("disable_target")) {
