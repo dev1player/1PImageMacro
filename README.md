@@ -8,7 +8,7 @@
 - 연결이 잘 되지 않으면 설정에서 연결 디바이스 주소를 바꿔가면서 시도해보세요.
 <img width="456" height="130" alt="스크린샷 2026-12-22 135235" src="https://github.com/user-attachments/assets/8a3bca4c-10ed-499e-bfa0-0b4c17aacfaa" />
 
-
+<br></br>
 
 
 ## 제3자 라이선스
