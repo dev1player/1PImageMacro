@@ -1,7 +1,8 @@
 # 1P Image Macro
 
 - 블루스택, 뮤뮤플레이어 같은 앱플레이어와 연동해 이미지를 인식하여 반복작업을 수행하는 프로그램입니다.
-<img width="1002" height="878" alt="1pimagemacro" src="https://github.com/user-attachments/assets/3f83ff07-2d3f-41c8-8fbb-ab8d77fda7f2" />
+<img width="501" height="439" alt="스크린샷 2026-12-23 092525" src="https://github.com/user-attachments/assets/5418fd59-a144-41b6-a63f-32a40e783788" />
+
 
 
 <br></br>
@@ -10,6 +11,11 @@
 
 <br></br>
 
+좀 더 자세한 설명은 아래 위키 페이지 확인해주세요.
+
+https://github.com/dev1player/1PImageMacro/wiki/1P-%EC%9D%B4%EB%AF%B8%EC%A7%80-%EB%A7%A4%ED%81%AC%EB%A1%9C-%EC%82%AC%EC%9A%A9%EB%B2%95
+
+<br></br>
 
 ## 제3자 라이선스
 
