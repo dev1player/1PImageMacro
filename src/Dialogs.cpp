@@ -10,6 +10,7 @@
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIntValidator>
 #include <QJsonArray>
@@ -17,14 +18,51 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
+#include <QEventLoop>
+#include <QProgressDialog>
+#include <QThread>
+#include <memory>
+#include <QScreen>
 #include <QScrollArea>
 #include <QSet>
+#include <QSettings>
 #include <QTimer>
 #include <QShowEvent>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <QAbstractItemView>
+
+// 모달 작업 동안 같은 백엔드에 중복 접근하지 않고 GUI 이벤트를 처리한다.
+bool runAdbTask(QWidget* parent, const QString& message, const std::function<void()>& task) {
+    QProgressDialog progress(message, KR("취소"), 0, 0, parent);
+    progress.setWindowTitle(QStringLiteral("ADB"));
+    progress.setWindowModality(Qt::ApplicationModal);
+    progress.setMinimumDuration(300);
+    QEventLoop loop;
+    std::exception_ptr error;
+    std::unique_ptr<QThread> worker(QThread::create([&] {
+        try {
+            task();
+        } catch (...) {
+            error = std::current_exception();
+        }
+    }));
+    QObject::connect(worker.get(), &QThread::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&progress, &QProgressDialog::canceled, worker.get(), &QThread::requestInterruption);
+    const bool enabled = parent->isEnabled();
+    parent->setEnabled(false);
+    progress.setEnabled(true);
+    progress.setValue(0);
+    worker->start();
+    loop.exec();
+    worker->wait();
+    parent->setEnabled(enabled);
+    if (progress.wasCanceled()) return false;
+    if (error) std::rethrow_exception(error);
+    return true;
+}
 
 // ---------------------------------------------------------------- FitDialog / LogWindow
 void FitDialog::showEvent(QShowEvent* event) {
@@ -169,18 +207,14 @@ void RegionLabel::paintEvent(QPaintEvent* e) {
     }
 }
 
-RegionDialog::RegionDialog(const cv::Mat& image, const QString& title, QWidget* parent) : QDialog(parent) {
+RegionDialog::RegionDialog(const cv::Mat& image, const QString& title, QWidget* parent, QSettings* captureSettings)
+    : QDialog(parent) {
     setWindowTitle(title.isEmpty() ? KR("영역 선택") : title);
-    const int maxW = 1100, maxH = 720;
     const QPixmap pix = QPixmap::fromImage(matToQImage(image));
-    const QPixmap scaled = pix.scaled(maxW, maxH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    regionLabel_ = new RegionLabel(scaled, QSize(image.cols, image.rows));
 
     auto* layout = new QVBoxLayout(this);
     layout->addWidget(new QLabel(KR("마우스로 원하는 영역을 드래그하세요.")));
     auto* scroll = new QScrollArea;
-    scroll->setWidget(regionLabel_);
-    scroll->setWidgetResizable(false);
     layout->addWidget(scroll, 1);
     info_ = new QLabel(KR("선택 영역: -"));
     layout->addWidget(info_);
@@ -188,8 +222,55 @@ RegionDialog::RegionDialog(const cv::Mat& image, const QString& title, QWidget* 
     connect(buttons, &QDialogButtonBox::accepted, this, &RegionDialog::acceptSelection);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
+
+    QSize previewSize(1100, 720);
+    if (captureSettings) {
+        scroll->setAlignment(Qt::AlignCenter);
+        previewSize = setupCaptureWindow(pix.size(), scroll, *captureSettings);
+    } else {
+        resize(1180, 860);
+    }
+    const QPixmap scaled = pix.scaled(previewSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    regionLabel_ = new RegionLabel(scaled, pix.size());
+    scroll->setWidget(regionLabel_);
     connect(regionLabel_, &RegionLabel::selectionChanged, this, &RegionDialog::onSelectionChanged);
-    resize(qMin(maxW + 80, 1200), qMin(maxH + 140, 860));
+}
+
+QSize RegionDialog::setupCaptureWindow(const QSize& imageSize, QScrollArea* scroll, QSettings& settings) {
+    static const QString geometryKey = QStringLiteral("window/captureGeometry");
+    static const QString imageSizeKey = QStringLiteral("window/captureImageSize");
+    const QRect saved = settings.value(geometryKey).toRect();
+    QScreen* target = saved.isValid() ? QGuiApplication::screenAt(saved.center()) : nullptr;
+    const bool restored = target != nullptr;
+    if (!target) target = parentWidget() ? parentWidget()->screen() : screen();
+    setScreen(target);
+
+    // 실제 제목 표시줄과 안내문, 버튼 등 이미지 외 영역을 제외한다.
+    create();
+    layout()->activate();
+    const QMargins frame = windowHandle()->frameMargins();
+    const QRect available = target->availableGeometry().marginsRemoved(frame);
+    const QSize overhead = size() - scroll->maximumViewportSize();
+
+    // 해상도가 바뀌면 위치만 유지하고 새 이미지에 맞춰 창 크기를 다시 계산한다.
+    if (restored && settings.value(imageSizeKey).toSize() == imageSize) {
+        resize(saved.size().boundedTo(available.size()));
+    } else {
+        const QSize limit = (available.size() - overhead).expandedTo(QSize(1, 1));
+        resize(imageSize.scaled(imageSize.boundedTo(limit), Qt::KeepAspectRatio) + overhead);
+    }
+    const QPoint center = parentWidget() ? parentWidget()->frameGeometry().center() : available.center();
+    const QPoint origin = restored ? saved.topLeft() : center - rect().center();
+    const QPoint lastOrigin = available.bottomRight() - rect().bottomRight();
+    const int x = qMax(available.left(), qMin(origin.x(), lastOrigin.x()));
+    const int y = qMax(available.top(), qMin(origin.y(), lastOrigin.y()));
+    setGeometry(QRect(QPoint(x, y), size()));
+
+    connect(this, &QDialog::finished, this, [this, &settings, imageSize] {
+        settings.setValue(geometryKey, geometry());
+        settings.setValue(imageSizeKey, imageSize);
+    });
+    return imageSize.boundedTo(size() - overhead);
 }
 
 void RegionDialog::onSelectionChanged() {
@@ -512,7 +593,6 @@ ActionDialog::ActionDialog(const std::optional<MacroAction>& action, AdbBackend*
     }
     if (targetCombo_->lineEdit()) targetCombo_->lineEdit()->setPlaceholderText(KR("항목 또는 폴더 이름 검색"));
     targetAddBtn_ = new QPushButton(KR("추가"));
-    targetAddBtn_->setToolTip(KR("선택한 항목 또는 폴더를 위 대상 목록에 추가합니다."));
     targetAddRow->addWidget(targetCombo_, 1);
     targetAddRow->addWidget(targetAddBtn_);
     targetV->addLayout(targetAddRow);
@@ -713,7 +793,7 @@ void ActionDialog::pickCoordinates() {
     }
     cv::Mat screen;
     try {
-        screen = backend_->screencap();
+        if (!runAdbTask(this, KR("화면 캡처 중…"), [&] { screen = backend_->screencap(); })) return;
     } catch (const std::exception& exc) {
         const QString msg = dynamic_cast<const AdbError*>(&exc) ? static_cast<const AdbError&>(exc).message : QString::fromUtf8(exc.what());
         QMessageBox::warning(this, KR("좌표 선택"), KR("먼저 앱플레이어에 연결하세요.\n\n") + msg);
@@ -818,8 +898,8 @@ MacroAction ActionDialog::getAction() const {
 // ---------------------------------------------------------------- 앱플레이어 / ADB 통합 설정
 PlayerAdbSettingsDialog::PlayerAdbSettingsDialog(AdbBackend* backend, const QString& playerKey, const QString& endpoint,
                                                  QWidget* parent)
-    : FitDialog(parent), backend_(backend), originalPlayer_(backend->playerKey), originalManualAdb_(backend->manualAdbPath) {
-    setWindowTitle(KR("앱플 / ADB 설정"));
+    : FitDialog(parent), backend_(backend) {
+    setWindowTitle(KR("앱플레이어 설정"));
     resize(720, 380);
     auto* layout = new QVBoxLayout(this);
 
@@ -882,7 +962,7 @@ PlayerAdbSettingsDialog::PlayerAdbSettingsDialog(AdbBackend* backend, const QStr
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(buttons, &QDialogButtonBox::accepted, this, &PlayerAdbSettingsDialog::acceptSettings);
-    connect(buttons, &QDialogButtonBox::rejected, this, &PlayerAdbSettingsDialog::rejectSettings);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
 
     connect(playerCombo_, &QComboBox::currentIndexChanged, this, [this](int) { refreshDevices(true); });
@@ -901,7 +981,7 @@ PlayerAdbSettingsDialog::PlayerAdbSettingsDialog(AdbBackend* backend, const QStr
     }
     searchAdb();
     updateAdbEnabled();
-    refreshDevices(true, &endpoint);
+    QTimer::singleShot(0, this, [this, endpoint] { refreshDevices(true, &endpoint); });
 }
 
 QString PlayerAdbSettingsDialog::selectedPlayerKey() const {
@@ -912,31 +992,35 @@ QString PlayerAdbSettingsDialog::selectedPlayerKey() const {
 void PlayerAdbSettingsDialog::refreshDevices(bool silent, const QString* preserveEndpoint) {
     const QString current = preserveEndpoint ? *preserveEndpoint : deviceCombo_->currentText().trimmed();
     const QString key = selectedPlayerKey();
-    backend_->setPlayer(key);
+    deviceCombo_->setEnabled(key != QLatin1String("auto"));
     QStringList devices;
     try {
-        devices = backend_->listDevices();
+        if (!runAdbTask(this, KR("디바이스 검색 중…"), [&] { devices = backend_->listDevices(); })) silent = true;
     } catch (const std::exception& exc) {
         if (!silent) {
             const QString msg = dynamic_cast<const AdbError*>(&exc) ? static_cast<const AdbError&>(exc).message : QString::fromUtf8(exc.what());
-            QMessageBox::warning(this, KR("앱플 / ADB 설정"), msg);
+            QMessageBox::warning(this, KR("앱플레이어 설정"), msg);
+            return;
         }
     }
     const QStringList presets = AdbBackend::suggestedEndpoints(key);
+    const QStringList active = AdbBackend::activeEndpoints(key);
     QStringList merged;
-    for (const QString& e : devices + presets)
+    for (const QString& e : active + devices + presets)
         if (!e.isEmpty() && !merged.contains(e)) merged << e;
     const QSignalBlocker blocker(deviceCombo_);
     deviceCombo_->clear();
     deviceCombo_->addItems(merged);
-    if (!current.isEmpty()) {
+    const bool unavailable = !active.isEmpty() && !active.contains(current) && !devices.contains(current) &&
+                             (presets.contains(current) || (silent && !preserveEndpoint));
+    if (!current.isEmpty() && !unavailable) {
         if (!merged.contains(current)) deviceCombo_->addItem(current);
         deviceCombo_->setCurrentText(current);
     } else if (!merged.isEmpty()) {
         deviceCombo_->setCurrentIndex(0);
     }
     if (!silent)
-        QMessageBox::information(this, KR("앱플 / ADB 설정"),
+        QMessageBox::information(this, KR("앱플레이어 설정"),
                                  KR("연결된 디바이스 %1개 / 후보 %2개를 찾았습니다.").arg(devices.size()).arg(merged.size()));
 }
 
@@ -977,20 +1061,11 @@ void PlayerAdbSettingsDialog::acceptSettings() {
     if (modeCombo_->currentData().toString() == QLatin1String("manual")) {
         const QString path = pathEdit_->text().trimmed();
         if (path.isEmpty() || !QFileInfo(path).isFile()) {
-            QMessageBox::warning(this, KR("앱플 / ADB 설정"), KR("유효한 adb.exe(또는 앱플레이어 ADB 실행 파일)를 지정하세요."));
+            QMessageBox::warning(this, KR("앱플레이어 설정"), KR("유효한 adb.exe(또는 앱플레이어 ADB 실행 파일)를 지정하세요."));
             return;
         }
     }
     accept();
-}
-
-void PlayerAdbSettingsDialog::rejectSettings() {
-    backend_->setPlayer(originalPlayer_);
-    try {
-        backend_->setManualAdbPath(originalManualAdb_);
-    } catch (const std::exception&) {
-    }
-    reject();
 }
 
 PlayerAdbSettingsDialog::Result PlayerAdbSettingsDialog::resultSettings() const {

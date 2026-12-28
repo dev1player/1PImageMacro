@@ -1,0 +1,13 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "1P Image Macro Release",
+            "type": "process",
+            "command": "cmd.exe",
+            "args": ["/d", "/c", "call .vscode\\build.cmd"],
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": "$msCompile"
+        }
+    ]
+}

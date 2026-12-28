@@ -69,6 +69,7 @@ struct MacroProject {
     QString playerType = QStringLiteral("auto");
     int scanDelayMs = 250;
     int startStep = 1;
+    int repeatCount = 1;
     QSize captureResolution;
     QJsonArray sequenceLayout;
     QJsonArray alwaysLayout;

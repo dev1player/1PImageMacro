@@ -5,6 +5,8 @@
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QPointer>
+#include <QPersistentModelIndex>
+#include <QSet>
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
@@ -12,7 +14,6 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTimer>
-#include <QToolButton>
 #include <optional>
 
 #include "ActionListWidget.h"
@@ -50,14 +51,18 @@ private:
     void buildUi();
     void connectSignals();
     void resizeToMinimum();
+    void setMiniMode(bool mini);
+    QByteArray fullGeometry_;
+    QSize fullMinimum_;
+    bool mini_ = false;
 
     // ----- 설정 / 장치 -----
     void loadAppSettings();
-    void updateAdbStatus();
     void updateConnectButtonState(bool connected);
     void showPlayerAdbSettings();
     QString selectedPlayerKey() const;
-    QStringList refreshDevices(bool silent = false);
+    bool establishConnection();
+    void saveConnectionSettings(const QString& player, const QString& endpoint);
     void connectDevice();
 
     // ----- 프로젝트 파일 -----
@@ -70,7 +75,10 @@ private:
     void localizeAllImages();
     QJsonObject projectJsonForSave();
     MacroProject buildProject();
-    void saveProject(bool silent = false);
+    bool writeProjectFile(const QJsonObject& data);
+    bool saveProject(bool silent = false);
+    bool confirmProjectChange();
+    void markSaved();
     void loadProject();
 
     // ----- 리스트 / 속성 -----
@@ -103,7 +111,6 @@ private:
 
     // ----- 액션 -----
     void renderActions(const QList<MacroAction>& actions);
-    QList<MacroAction> currentActionsFromList(const QList<MacroAction>& fallback) const;
     QString actionSummary(const MacroAction& action) const;
     QList<TargetOption> actionTargetOptions() const;
     void addAction();
@@ -138,6 +145,11 @@ private:
     std::optional<MacroAction> copiedAction_;
     QString playerKey_ = QStringLiteral("auto");
     QString deviceEndpoint_;
+    bool dirty_ = false;
+    bool closing_ = false;
+    QSet<QString> localImages_;
+    QPersistentModelIndex propertyIndex_;
+    MacroTreeWidget* propertyTree_ = nullptr;
     bool updatingProperties_ = false;
     bool synchronizingSelection_ = false;
     bool savingProperties_ = false;   // saveProperties 중에는 패널을 다시 로드하지 않는다
@@ -152,7 +164,6 @@ private:
     QSplitter* bodySplitter_;
     MacroTreeWidget *sequenceList_, *alwaysList_;
     QPushButton *seqAddEmpty_, *seqAddFolder_, *alwaysAddEmpty_, *alwaysAddFolder_;
-    QToolButton *seqHelpBtn_, *alwaysHelpBtn_;
     QLabel* selectionLabel_;
     QPushButton *actionAdd_, *actionEdit_, *actionCopy_, *actionDel_;
     ActionListWidget* actionList_;

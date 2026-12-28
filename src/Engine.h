@@ -20,7 +20,7 @@ class MacroEngineThread : public QThread {
     Q_OBJECT
 public:
     MacroEngineThread(AdbBackend* backend, const QList<MacroItem>& sequence, const QList<MacroItem>& always,
-                      int scanDelayMs = 250, int startStep = 1, QObject* parent = nullptr);
+                      int scanDelayMs = 250, int startStep = 1, QObject* parent = nullptr, int repeatCount = 1);
 
     void requestStop();
     void setPaused(bool paused);
@@ -28,6 +28,7 @@ public:
 signals:
     void log(const QString& text);
     void stateChanged(const QString& state);                     // running | paused | stopped
+    void recognitionArea(QSize screen, QRect search, QRect hit);
     void itemHit(const QString& listName, const QString& itemId, double similarity);
     void targetEnabledChanged(const QString& listKind, const QString& targetType, const QString& targetName, bool enabled);
     void currentStepChanged(const QString& itemId);               // 현재 검사 중인 단일 활성 리스트 항목 id
@@ -36,7 +37,12 @@ protected:
     void run() override;
 
 private:
-    MatchResult matchTemplateFor(const cv::Mat& screen, const MacroItem& item);
+    MatchResult matchTemplateFor(const cv::Mat& screen, const MacroItem& item, bool showSearch);
+    void runOnce();
+    int repeatCount_;
+    bool roundEnded_ = false;
+    bool invalidTarget_ = false;
+    bool waitWhilePaused();
     void sleepInterruptible(int ms);
 
     bool hasActiveAlways() const;

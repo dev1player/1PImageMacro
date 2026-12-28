@@ -11,11 +11,17 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <functional>
 #include <optional>
 #include <opencv2/core.hpp>
 
 #include "AdbBackend.h"
 #include "Models.h"
+
+class QScrollArea;
+class QSettings;
+
+bool runAdbTask(QWidget* parent, const QString& message, const std::function<void()>& task);
 
 // 처음 표시될 때 내용이 잘리지 않도록 크기를 내용에 맞춰 키우는 다이얼로그
 class FitDialog : public QDialog {
@@ -67,9 +73,11 @@ private:
 class RegionDialog : public QDialog {
     Q_OBJECT
 public:
-    RegionDialog(const cv::Mat& image, const QString& title = QString(), QWidget* parent = nullptr);
+    RegionDialog(const cv::Mat& image, const QString& title = QString(), QWidget* parent = nullptr,
+                 QSettings* captureSettings = nullptr);
     std::optional<QRect> resultRect;
 private:
+    QSize setupCaptureWindow(const QSize& imageSize, QScrollArea* scroll, QSettings& settings);
     void onSelectionChanged();
     void acceptSelection();
     RegionLabel* regionLabel_;
@@ -187,11 +195,8 @@ private:
     void applyCandidate();
     void updateAdbEnabled();
     void acceptSettings();
-    void rejectSettings();
 
     AdbBackend* backend_;
-    QString originalPlayer_;
-    QString originalManualAdb_;
     QComboBox* playerCombo_;
     QComboBox* deviceCombo_;
     QComboBox* modeCombo_;

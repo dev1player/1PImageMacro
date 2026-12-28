@@ -25,6 +25,7 @@ public:
     static QList<QPair<QString, QString>> playerChoices();   // (key, label)
     static QString playerLabel(const QString& key);
     static bool isKnownPlayer(const QString& key);
+    static QStringList activeEndpoints(const QString& playerKey);
     static QStringList suggestedEndpoints(const QString& playerKey);
 
     // ----- ADB 탐색 -----
@@ -36,6 +37,8 @@ public:
 
     // ----- 통신 -----
     QStringList listDevices();
+    QString autoConnect();
+    quintptr playerWindow() const;
     QString connectDevice(const QString& endpoint);   // 연결된 serial 반환
     void disconnectDevice();
     bool hasDevice() const;
@@ -60,6 +63,7 @@ public:
     QString playerKey = QStringLiteral("auto");
 
 private:
+    QString useDevice(const QString& serial);
     QStringList bundledAdbCandidates() const;
 
     void startServer();
@@ -69,6 +73,9 @@ private:
 
     QString host_;
     int port_;
+    enum class CaptureMode { ProbePng, ProbeRaw, Png, Raw };
+    CaptureMode captureMode_ = CaptureMode::ProbePng;
+    qint64 pngTimeNs_ = 0;
     bool serverStarted_ = false;
     QString serial_;
     QString targetProcessName_;

@@ -207,6 +207,7 @@ QJsonObject MacroProject::toJson() const {
     o.insert(QStringLiteral("player_type"), playerType);
     o.insert(QStringLiteral("scan_delay_ms"), scanDelayMs);
     o.insert(QStringLiteral("start_step"), qMax(1, startStep));
+    o.insert(QStringLiteral("repeat_count"), qMax(1, repeatCount));
     if (captureResolution.isValid() && captureResolution.width() > 0 && captureResolution.height() > 0) {
         QJsonArray res;
         res << captureResolution.width() << captureResolution.height();
@@ -229,6 +230,7 @@ MacroProject MacroProject::fromJson(const QJsonObject& d) {
     p.playerType = d.value(QStringLiteral("player_type")).toString(QStringLiteral("auto"));
     p.scanDelayMs = d.value(QStringLiteral("scan_delay_ms")).toInt(250);
     p.startStep = qMax(1, d.value(QStringLiteral("start_step")).toInt(1));
+    p.repeatCount = qBound(1, d.value(QStringLiteral("repeat_count")).toInt(1), 999999);
     const QJsonValue resVal = d.value(QStringLiteral("capture_resolution"));
     if (resVal.isArray() && resVal.toArray().size() == 2) {
         const QJsonArray r = resVal.toArray();

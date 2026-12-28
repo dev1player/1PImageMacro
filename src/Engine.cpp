@@ -5,7 +5,6 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
-#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonValue>
 #include <opencv2/imgcodecs.hpp>
@@ -17,45 +16,55 @@ bool sameKey(const QString& a, const QString& b) { return a.trimmed().compare(b.
 }  // namespace
 
 MacroEngineThread::MacroEngineThread(AdbBackend* backend, const QList<MacroItem>& sequence, const QList<MacroItem>& always,
-                                     int scanDelayMs, int startStep, QObject* parent)
-    : QThread(parent), backend_(backend), sequence_(sequence), always_(always), scanDelayMs_(qMax(40, scanDelayMs)) {
+                                     int scanDelayMs, int startStep, QObject* parent, int repeatCount)
+    : QThread(parent), repeatCount_(qMax(1, repeatCount)), backend_(backend), sequence_(sequence), always_(always), scanDelayMs_(qMax(40, scanDelayMs)) {
     const int startIdx = qMax(0, startStep - 1);
     seqIndex_ = startIdx;
     sequenceHalted_ = !sequence_.isEmpty() && startIdx >= sequence_.size();
 }
 
-void MacroEngineThread::requestStop() { stopRequested_ = true; }
+void MacroEngineThread::requestStop() {
+    stopRequested_ = true;
+    requestInterruption();
+}
 
 void MacroEngineThread::setPaused(bool paused) {
     paused_ = paused;
     emit stateChanged(paused ? QStringLiteral("paused") : QStringLiteral("running"));
 }
 
+bool MacroEngineThread::waitWhilePaused() {
+    while (paused_ && !stopRequested_) QThread::msleep(30);
+    return !stopRequested_ && !roundEnded_;
+}
+
 void MacroEngineThread::sleepInterruptible(int ms) {
-    QElapsedTimer t;
-    t.start();
-    while (!stopRequested_ && t.elapsed() < ms) QThread::msleep(static_cast<unsigned long>(qMin<qint64>(30, ms - t.elapsed())));
+    QElapsedTimer timer;
+    timer.start();
+    while (!stopRequested_) {
+        const int remaining = ms - static_cast<int>(timer.elapsed());
+        if (remaining <= 0) return;
+        if (paused_) {
+            if (!waitWhilePaused()) return;
+            ms = remaining;
+            timer.restart();
+        } else {
+            QThread::msleep(qMin(30, remaining));
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 템플릿 매칭
-MatchResult MacroEngineThread::matchTemplateFor(const cv::Mat& screen, const MacroItem& item) {
+MatchResult MacroEngineThread::matchTemplateFor(const cv::Mat& screen, const MacroItem& item, bool showSearch) {
     MatchResult r;
     if (item.itemType == QLatin1String("empty")) {
+        if (showSearch) emit recognitionArea({}, {}, {});
         r.found = true;
         r.similarity = 1.0;
         return r;
     }
-    if (screen.empty() || item.imagePath.isEmpty() || !QFileInfo::exists(item.imagePath)) return r;
-
-    cv::Mat tpl;
-    auto it = templateCache_.find(item.imagePath);
-    if (it != templateCache_.end()) {
-        tpl = it.value();
-    } else {
-        tpl = imreadUnicode(item.imagePath, cv::IMREAD_COLOR);
-        if (!tpl.empty()) templateCache_.insert(item.imagePath, tpl);
-    }
-    if (tpl.empty()) return r;
+    const cv::Mat tpl = templateCache_.value(item.imagePath);
+    if (screen.empty()) return r;
 
     int x0 = 0, y0 = 0;
     cv::Mat search = screen;
@@ -69,7 +78,10 @@ MatchResult MacroEngineThread::matchTemplateFor(const cv::Mat& screen, const Mac
         x0 = x;
         y0 = y;
     }
-    if (tpl.rows > search.rows || tpl.cols > search.cols) return r;
+    const QSize resolution(screen.cols, screen.rows);
+    const QRect area(x0, y0, search.cols, search.rows);
+    if (showSearch) emit recognitionArea(resolution, area, {});
+    if (tpl.empty() || tpl.rows > search.rows || tpl.cols > search.cols) return r;
 
     cv::Mat result;
     cv::matchTemplate(search, tpl, result, cv::TM_CCOEFF_NORMED);
@@ -79,6 +91,7 @@ MatchResult MacroEngineThread::matchTemplateFor(const cv::Mat& screen, const Mac
     r.center = QPoint(x0 + maxLoc.x + tpl.cols / 2, y0 + maxLoc.y + tpl.rows / 2);
     r.similarity = maxVal;
     r.found = maxVal >= item.threshold;
+    if (r.found) emit recognitionArea(resolution, area, QRect(x0 + maxLoc.x, y0 + maxLoc.y, tpl.cols, tpl.rows));
     return r;
 }
 
@@ -175,13 +188,13 @@ void MacroEngineThread::moveToNext(int idx) {
 bool MacroEngineThread::moveToTargetImage(const QString& targetItem) {
     const int targetIdx = resolveSequenceTarget(targetItem);
     if (targetIdx < 0) {
-        sequenceHalted_ = true;
+        invalidTarget_ = sequenceHalted_ = true;
         emit log(KR("[SINGLE] 대상 이미지를 찾지 못함: ") + (targetItem.isEmpty() ? KR("(미지정)") : targetItem));
         return false;
     }
     const MacroItem& target = sequence_[targetIdx];
     if (!target.enabled || !target.folderEnabled) {
-        sequenceHalted_ = true;
+        invalidTarget_ = sequenceHalted_ = true;
         emit log(KR("[SINGLE] 대상 이미지가 비활성화 상태임: ") + target.name);
         return false;
     }
@@ -260,7 +273,7 @@ void MacroEngineThread::executeAction(const MacroAction& action, const std::opti
 
     if (kind == QLatin1String("stop_macro")) {
         emit log(KR("[ACTION] 매크로 종료 액션 실행"));
-        stopRequested_ = true;
+        roundEnded_ = true;
     } else if (kind == QLatin1String("click_center")) {
         if (!center.has_value()) {
             emit log(KR("[ACTION] 이미지 중심 좌표가 없어 클릭을 건너뜁니다."));
@@ -441,10 +454,10 @@ bool MacroEngineThread::executeItem(const QString& listName, const MacroItem& it
         emit log(QLatin1Char('[') + listLabel + QStringLiteral("] ") + item.name + KR(" 발견 / 유사도 ") +
                  QString::number(similarity, 'f', 3));
     for (const MacroAction& action : item.actions) {
-        if (stopRequested_) break;
+        if (!waitWhilePaused()) break;
         executeAction(action, center);
     }
-    return !stopRequested_;
+    return !stopRequested_ && !roundEnded_;
 }
 
 // ---------------------------------------------------------------- 메인 루프
@@ -455,78 +468,118 @@ void MacroEngineThread::run() {
     templateCache_.clear();
     lastNotifiedStepId_.clear();
     try {
-        while (!stopRequested_) {
-            if (paused_) {
-                QThread::msleep(100);
-                continue;
+        // 실행 중에는 동일한 이미지 파일을 다시 조회하지 않는다.
+        for (const auto* list : {&sequence_, &always_}) {
+            for (const MacroItem& item : *list) {
+                if (!waitWhilePaused()) break;
+                if (item.itemType != QLatin1String("image") || templateCache_.contains(item.imagePath)) continue;
+                const cv::Mat tpl = imreadUnicode(item.imagePath, cv::IMREAD_COLOR);
+                templateCache_.insert(item.imagePath, tpl);
+                if (tpl.empty()) emit log(KR("[WARN] 이미지 읽기 실패: ") + item.imagePath);
             }
-
-            const int idx = nextEnabledSequenceIndex();
-            if (idx < 0 && !hasActiveAlways()) {
-                emit log(KR("[INFO] 더 이상 실행할 항목이 없어 매크로를 자동 정지합니다."));
-                break;
+        }
+        const auto initialSequence = sequence_;
+        const auto initialAlways = always_;
+        auto restoreList = [this](const QString& kind, QList<MacroItem>& items, const QList<MacroItem>& initial) {
+            for (int i = 0; i < initial.size(); ++i) {
+                const auto& before = initial.at(i);
+                const auto& current = items.at(i);
+                if (before.enabled != current.enabled)
+                    emit targetEnabledChanged(kind, QStringLiteral("item"), before.name, before.enabled);
+                if (before.folderEnabled != current.folderEnabled)
+                    emit targetEnabledChanged(kind, QStringLiteral("folder"), before.folder, before.folderEnabled);
             }
-
-            cv::Mat screen;
-            auto ensureScreen = [&]() -> const cv::Mat& {
-                if (screen.empty()) screen = backend_->screencap();
-                return screen;
-            };
-
-            // 1. 전체 순환 리스트: 단일 작업 재시도 대기와 무관하게 매 루프 검사
-            bool handledAlways = false;
-            for (int i = 0; i < always_.size(); ++i) {
-                if (stopRequested_) break;
-                MacroItem& item = always_[i];
-                if (!item.enabled || !item.folderEnabled) continue;
-                if (item.itemType != QLatin1String("empty")) ensureScreen();
-                const MatchResult m = matchTemplateFor(screen, item);
-                if (m.found) {
-                    if (executeItem(QStringLiteral("always"), item, m.similarity, m.center)) {
-                        handledAlways = true;
-                        screen.release();   // 액션 실행 후 화면이 바뀌었으므로 다음 순환 항목 검사 시 재캡처
-                        applyAlwaysAfterRun(always_[i]);
-                    }
-                }
-            }
-            if (stopRequested_) break;
-            if (handledAlways) {
-                sleepInterruptible(scanDelayMs_);
-                continue;
-            }
-
-            // 2. 단일 활성 리스트
-            if (idx < 0) {
-                sleepInterruptible(scanDelayMs_);
-                continue;
-            }
-            seqIndex_ = idx;
-            MacroItem& item = sequence_[idx];
-            if (item.id != lastNotifiedStepId_) {
-                lastNotifiedStepId_ = item.id;
-                emit currentStepChanged(item.id);
-            }
-            if (!retryReady(item)) {
-                sleepInterruptible(scanDelayMs_);
-                continue;
-            }
-            if (item.itemType != QLatin1String("empty")) ensureScreen();
-            const MatchResult m = matchTemplateFor(screen, item);
-            if (m.found && executeItem(QStringLiteral("sequence"), item, m.similarity, m.center)) {
+            items = initial;
+        };
+        const int start = seqIndex_;
+        for (int pass = 1; pass <= repeatCount_ && !stopRequested_; ++pass) {
+            if (pass > 1) {
+                restoreList(QStringLiteral("sequence"), sequence_, initialSequence);
+                restoreList(QStringLiteral("always"), always_, initialAlways);
+                seqIndex_ = start;
+                sequenceHalted_ = start >= sequence_.size();
+                roundEnded_ = false;
                 resetRetryState();
-                applyAfterRun(idx, sequence_[idx]);
-            } else if (!m.found) {
-                handleSequenceMiss(idx, sequence_[idx], m.similarity);
+                lastNotifiedStepId_.clear();
+                sleepInterruptible(scanDelayMs_);
             }
-            sleepInterruptible(scanDelayMs_);
+            if (!waitWhilePaused() || (!hasActiveAlways() && nextEnabledSequenceIndex() < 0)) break;
+            emit log(KR("[INFO] 매크로 %1 / %2회 실행").arg(pass).arg(repeatCount_));
+            runOnce();
+            emit recognitionArea({}, {}, {});
+            if (invalidTarget_) break;
         }
     } catch (const AdbError& exc) {
-        emit log(QStringLiteral("[ERROR] ") + exc.message);
+        if (!stopRequested_) emit log(QStringLiteral("[ERROR] ") + exc.message);
     } catch (const cv::Exception& exc) {
         emit log(KR("[ERROR] 실행 중 예외: ") + QString::fromUtf8(exc.what()));
     } catch (const std::exception& exc) {
         emit log(KR("[ERROR] 실행 중 예외: ") + QString::fromUtf8(exc.what()));
     }
+    emit recognitionArea({}, {}, {});
     emit stateChanged(QStringLiteral("stopped"));
     emit log(KR("[INFO] 매크로 실행 종료"));
+}
+
+void MacroEngineThread::runOnce() {
+    bool cycleVisible = false;
+    while (waitWhilePaused()) {
+        if (!hasActiveAlways() && nextEnabledSequenceIndex() < 0) {
+            break;
+        }
+
+        cv::Mat screen;
+        auto ensureScreen = [&]() -> const cv::Mat& {
+            if (screen.empty()) screen = backend_->screencap();
+            return screen;
+        };
+
+        // 1. 전체 순환 리스트: 단일 작업 재시도 대기와 무관하게 매 루프 검사
+        bool cycleHit = false;
+        for (int i = 0; i < always_.size(); ++i) {
+            if (!waitWhilePaused()) break;
+            MacroItem& item = always_[i];
+            if (!item.enabled || !item.folderEnabled) continue;
+            if (item.itemType != QLatin1String("empty")) ensureScreen();
+            const MatchResult m = matchTemplateFor(screen, item, false);
+            if (m.found) {
+                if (m.center) cycleHit = true;
+                if (executeItem(QStringLiteral("always"), item, m.similarity, m.center)) {
+                    screen.release();   // 액션 실행 후 화면이 바뀌었으므로 다음 순환 항목 검사 시 재캡처
+                    applyAlwaysAfterRun(always_[i]);
+                }
+            }
+        }
+        if (!waitWhilePaused()) break;
+
+        if (cycleVisible && !cycleHit) emit recognitionArea({}, {}, {});
+        cycleVisible = cycleHit;
+
+        // 전체 순환에서 활성 상태가 바뀔 수 있으므로 단일 단계를 다시 결정한다.
+        const int idx = nextEnabledSequenceIndex();
+        if (idx < 0) {
+            sleepInterruptible(scanDelayMs_);
+            continue;
+        }
+        seqIndex_ = idx;
+        MacroItem& item = sequence_[idx];
+        if (item.id != lastNotifiedStepId_) {
+            lastNotifiedStepId_ = item.id;
+            emit currentStepChanged(item.id);
+        }
+        if (!retryReady(item)) {
+            sleepInterruptible(scanDelayMs_);
+            continue;
+        }
+        if (item.itemType != QLatin1String("empty")) ensureScreen();
+        cycleVisible = false;
+        const MatchResult m = matchTemplateFor(screen, item, true);
+        if (m.found && executeItem(QStringLiteral("sequence"), item, m.similarity, m.center)) {
+            resetRetryState();
+            applyAfterRun(idx, sequence_[idx]);
+        } else if (!m.found) {
+            handleSequenceMiss(idx, sequence_[idx], m.similarity);
+        }
+        if (!roundEnded_) sleepInterruptible(scanDelayMs_);
+    }
 }

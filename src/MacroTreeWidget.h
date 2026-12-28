@@ -40,6 +40,8 @@ public:
     void loadMacros(QList<MacroItem> macros, const QJsonArray& layout = QJsonArray());
     bool selectMacroById(const QString& id);
     bool setTargetEnabled(const QString& targetType, const QString& targetName, bool enabled);
+    std::optional<MacroItem> macroForItem(QTreeWidgetItem* item) const;
+    void updateMacro(QTreeWidgetItem* item, MacroItem macro);
     std::optional<MacroItem> currentMacro() const;
     void updateCurrentMacro(MacroItem macro);
     void normalizeCompletionForList();

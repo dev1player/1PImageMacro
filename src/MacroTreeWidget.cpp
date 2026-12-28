@@ -233,7 +233,6 @@ void MacroTreeWidget::updateItemIcon(QTreeWidgetItem* item, const MacroItem& mac
                 it = cache.insert(key, QIcon(pix));
             }
             item->setIcon(NAME_COL, it.value());
-            item->setToolTip(NAME_COL, macro.imagePath);
             item->setData(NAME_COL, ICON_KEY_ROLE, key);
             return;
         }
@@ -241,7 +240,6 @@ void MacroTreeWidget::updateItemIcon(QTreeWidgetItem* item, const MacroItem& mac
     static const QString kPlayKey = QStringLiteral("__play__");
     if (item->data(NAME_COL, ICON_KEY_ROLE).toString() == kPlayKey) return;
     item->setIcon(NAME_COL, Theme::playIcon());
-    item->setToolTip(NAME_COL, KR("이미지 검사 없이 차례가 오면 즉시 액션을 실행합니다."));
     item->setData(NAME_COL, ICON_KEY_ROLE, kPlayKey);
 }
 
@@ -494,7 +492,10 @@ bool MacroTreeWidget::setTargetEnabled(const QString& targetType, const QString&
 }
 
 std::optional<MacroItem> MacroTreeWidget::currentMacro() const {
-    QTreeWidgetItem* item = currentItem();
+    return macroForItem(currentItem());
+}
+
+std::optional<MacroItem> MacroTreeWidget::macroForItem(QTreeWidgetItem* item) const {
     if (!item || isFolder(item) || !item->data(NAME_COL, ROLE_DATA).isValid()) return std::nullopt;
     MacroItem m = itemMacro(item);
     m.name = item->text(NAME_COL);
@@ -507,8 +508,11 @@ std::optional<MacroItem> MacroTreeWidget::currentMacro() const {
 }
 
 void MacroTreeWidget::updateCurrentMacro(MacroItem macro) {
-    QTreeWidgetItem* item = currentItem();
-    if (!item || isFolder(item)) return;
+    updateMacro(currentItem(), macro);
+}
+
+void MacroTreeWidget::updateMacro(QTreeWidgetItem* item, MacroItem macro) {
+    if (!item || isFolder(item) || itemMacro(item).id != macro.id) return;
     sanitizeForList(macro);
 
     {

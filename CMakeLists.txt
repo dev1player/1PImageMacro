@@ -43,6 +43,22 @@ if(MSVC)
     add_compile_options(/utf-8 /Zc:__cplusplus /permissive-)
 endif()
 
+# CMake가 한국어 /showIncludes 출력을 잘못 변환하면 Ninja가 헤더 변경을 놓친다.
+# 실제 컴파일러의 접두사를 인코딩 변환 없이 읽어 사용한다.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_GENERATOR MATCHES "Ninja")
+    set(_probe_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles")
+    file(WRITE "${_probe_dir}/include_probe.h" "")
+    file(WRITE "${_probe_dir}/include_probe.cpp" "#include \"include_probe.h\"\n")
+    execute_process(
+        COMMAND "${CMAKE_CXX_COMPILER}" /nologo /Zs /showIncludes /utf-8 include_probe.cpp
+        WORKING_DIRECTORY "${_probe_dir}"
+        OUTPUT_VARIABLE _includes ENCODING NONE)
+    string(REGEX MATCH "([^\r\n]+: )([A-Za-z]:[/\\\\][^\r\n]*include_probe[.]h)" _match "${_includes}")
+    if(_match)
+        set(CMAKE_CL_SHOWINCLUDES_PREFIX "${CMAKE_MATCH_1}")
+    endif()
+endif()
+
 find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 
@@ -52,6 +68,7 @@ add_executable(ImageMacro WIN32
     src/ImageIO.cpp
     src/AdbBackend.cpp
     src/Engine.cpp
+    src/RecognitionOverlay.cpp
     src/Theme.cpp
     src/ActionListWidget.cpp
     src/MacroTreeWidget.cpp

@@ -2,6 +2,7 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <vector>
@@ -24,10 +25,10 @@ bool imwriteUnicode(const QString& path, const cv::Mat& image) {
     } catch (const cv::Exception&) {
         return false;
     }
-    QFile f(path);
+    QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) return false;
     const qint64 n = f.write(reinterpret_cast<const char*>(buf.data()), static_cast<qint64>(buf.size()));
-    return n == static_cast<qint64>(buf.size());
+    return n == static_cast<qint64>(buf.size()) && f.commit();
 }
 
 QImage matToQImage(const cv::Mat& bgr) {
@@ -40,15 +41,5 @@ QImage matToQImage(const cv::Mat& bgr) {
         else src.convertTo(tmp, CV_8UC3);
         src = tmp;
     }
-    QImage img(src.cols, src.rows, QImage::Format_RGB888);
-    for (int y = 0; y < src.rows; ++y) {
-        const uchar* s = src.ptr<uchar>(y);
-        uchar* d = img.scanLine(y);
-        for (int x = 0; x < src.cols; ++x) {  // BGR -> RGB
-            d[3 * x + 0] = s[3 * x + 2];
-            d[3 * x + 1] = s[3 * x + 1];
-            d[3 * x + 2] = s[3 * x + 0];
-        }
-    }
-    return img;
+    return QImage(src.data, src.cols, src.rows, src.step, QImage::Format_BGR888).copy();
 }

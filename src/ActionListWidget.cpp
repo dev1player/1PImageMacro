@@ -101,7 +101,6 @@ void ActionListWidget::setActions(const QList<MacroAction>& actions, std::functi
     for (int row = 0; row < actions.size(); ++row) {
         auto* it = new QListWidgetItem(itemText(row, actions[row]));
         it->setData(ROLE_DATA, QVariant::fromValue(actions[row]));
-        it->setToolTip(KR("드래그해서 실행 순서를 변경할 수 있습니다."));
         addItem(it);
     }
     blockSignals(old);

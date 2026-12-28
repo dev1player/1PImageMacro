@@ -150,11 +150,6 @@ QPushButton:default:disabled, QPushButton#captureButton:disabled { background: @
 QPushButton#startButton[running="true"]:disabled { background: @ACCENT@; color: #ffffff; }
 QToolButton { background: transparent; border: none; border-radius: @BR@px; padding: 2px; }
 QToolButton:hover { background: @BTN@; }
-QToolButton[listHelp="true"] {
-    background: @BTN@; color: @MUTED@; border-radius: @BR@px;
-    font-weight: 700; font-size: 11px; padding: 0px;
-}
-QToolButton[listHelp="true"]:hover { background: @BTN_H@; color: @TEXT@; }
 
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTextEdit, QPlainTextEdit {
     background: @FIELD@; color: @TEXT@; border: 1px solid transparent; border-radius: @R@px;
@@ -256,7 +251,6 @@ QMenu::item { padding: 5px 22px 5px 12px; border-radius: 3px; }
 QMenu::item:selected { background: @SEL@; color: @TEXT@; }
 QMenu::item:disabled { color: @DIS_TEXT@; background: transparent; }
 QMenu::separator { height: 1px; background: @DIVIDER@; margin: 4px 6px; }
-QToolTip { background: @TEXT@; color: #ffffff; border: none; padding: 4px 8px; }
 QMessageBox QPushButton, QDialogButtonBox QPushButton { min-width: 64px; }
 )QSS";
 
@@ -287,8 +281,6 @@ QPalette buildPalette() {
     pal.setColor(QPalette::Text, QColor(TEXT));
     pal.setColor(QPalette::Button, QColor(BTN));
     pal.setColor(QPalette::ButtonText, QColor(TEXT));
-    pal.setColor(QPalette::ToolTipBase, QColor(TEXT));
-    pal.setColor(QPalette::ToolTipText, QColor(QStringLiteral("#ffffff")));
     pal.setColor(QPalette::Highlight, QColor(ACCENT));
     pal.setColor(QPalette::HighlightedText, QColor(QStringLiteral("#ffffff")));
     pal.setColor(QPalette::PlaceholderText, QColor(DISABLED_TEXT));

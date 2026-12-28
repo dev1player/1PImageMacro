@@ -7,12 +7,18 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QFile>
+#include <QSettings>
+#include <QMap>
 #include <QMutexLocker>
 #include <QProcess>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+#include <QThread>
+#include <QtEndian>
 #include <vector>
 
 #ifdef Q_OS_WIN
@@ -61,9 +67,28 @@ QString normPath(const QString& p) {
 }
 
 // ---------------------------------------------------------------- ADB 소켓 프로토콜
+void checkInterrupted() {
+    if (QThread::currentThread()->isInterruptionRequested()) throw AdbError(KR("ADB 작업 취소"));
+}
+
+cv::Mat decodeRaw(QByteArray data) {
+    if (data.size() < 12) return {};
+    const auto w = qFromLittleEndian<quint32>(data.constData());
+    const auto h = qFromLittleEndian<quint32>(data.constData() + 4);
+    const auto format = qFromLittleEndian<quint32>(data.constData() + 8);
+    if (!w || !h || w > 32768 || h > 32768 || (format != 1 && format != 2 && format != 5)) return {};
+    const qint64 header = data.size() - qint64(w) * h * 4;
+    if (header != 12 && header != 16) return {};
+    cv::Mat pixels(h, w, CV_8UC4, data.data() + header);
+    cv::Mat bgr;
+    cv::cvtColor(pixels, bgr, format == 5 ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR);
+    return bgr;
+}
+
 class AdbConn {
 public:
     AdbConn(const QString& host, int port) {
+        checkInterrupted();
         sock.connectToHost(host, static_cast<quint16>(port));
         if (!sock.waitForConnected(3000)) connected = false;
     }
@@ -75,10 +100,14 @@ public:
         QElapsedTimer t;
         t.start();
         while (buf.size() < n) {
+            checkInterrupted();
             if (sock.bytesAvailable() == 0) {
-                const int remain = qMax(1, timeoutMs - static_cast<int>(t.elapsed()));
-                if (!sock.waitForReadyRead(remain) && sock.bytesAvailable() == 0)
+                const int remain = timeoutMs - static_cast<int>(t.elapsed());
+                if (remain <= 0) throw AdbError(KR("ADB 응답 시간이 초과되었습니다."));
+                if (!sock.waitForReadyRead(qMin(100, remain)) && !sock.bytesAvailable()) {
+                    if (sock.state() == QAbstractSocket::ConnectedState && sock.error() == QAbstractSocket::SocketTimeoutError) continue;
                     throw AdbError(KR("ADB 서버 응답이 없거나 연결이 끊어졌습니다."));
+                }
             }
             buf += sock.read(n - buf.size());
         }
@@ -86,10 +115,18 @@ public:
     }
 
     void sendRequest(const QString& cmd) {
+        checkInterrupted();
         const QByteArray req = cmd.toUtf8();
         const QByteArray head = QByteArray::number(req.size(), 16).rightJustified(4, '0');
         sock.write(head + req);
-        if (!sock.waitForBytesWritten(5000)) throw AdbError(KR("ADB 서버로 요청을 보내지 못했습니다."));
+        QElapsedTimer timer;
+        timer.start();
+        while (sock.bytesToWrite() > 0) {
+            checkInterrupted();
+            if (!sock.waitForBytesWritten(100) &&
+                (sock.error() != QAbstractSocket::SocketTimeoutError || timer.elapsed() >= 5000))
+                throw AdbError(KR("ADB 서버로 요청을 보내지 못했습니다."));
+        }
     }
 
     void readStatus() {
@@ -116,6 +153,7 @@ public:
         QElapsedTimer t;
         t.start();
         for (;;) {
+            checkInterrupted();
             if (sock.bytesAvailable() > 0) {
                 all += sock.readAll();
                 continue;
@@ -123,7 +161,8 @@ public:
             if (sock.state() != QAbstractSocket::ConnectedState) break;
             const int remain = timeoutMs - static_cast<int>(t.elapsed());
             if (remain <= 0) throw AdbError(KR("ADB 응답 시간이 초과되었습니다."));
-            if (!sock.waitForReadyRead(remain)) {
+            if (!sock.waitForReadyRead(qMin(100, remain))) {
+                if (sock.error() == QAbstractSocket::SocketTimeoutError) continue;
                 if (sock.bytesAvailable() > 0) continue;
                 if (sock.state() != QAbstractSocket::ConnectedState) break;
                 throw AdbError(KR("ADB 응답 시간이 초과되었습니다."));
@@ -255,10 +294,11 @@ QString AdbBackend::adbStatus() const {
 
 // ---------------------------------------------------------------- 서버 / 통신
 void AdbBackend::startServer() {
+    checkInterrupted();
     const QString path = resolveAdbPath();
     if (path.isEmpty()) {
         throw AdbError(KR("adb.exe를 찾지 못했습니다.\n\n"
-                          "[앱플 / ADB 설정]에서 adb.exe를 직접 지정하거나 PATH에 등록하세요.\n"
+                          "[앱플레이어 설정]에서 adb.exe를 직접 지정하거나 PATH에 등록하세요.\n"
                           "프로그램 폴더의 tools\\adb\\adb.exe가 있으면 자동으로 사용합니다."));
     }
     QProcess proc;
@@ -266,7 +306,18 @@ void AdbBackend::startServer() {
     proc.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) { args->flags |= CREATE_NO_WINDOW; });
 #endif
     proc.start(path, {QStringLiteral("start-server")});
-    if (!proc.waitForFinished(15000)) proc.kill();
+    QElapsedTimer timer;
+    timer.start();
+    while (!proc.waitForFinished(100) && proc.state() != QProcess::NotRunning) {
+        if (QThread::currentThread()->isInterruptionRequested() || timer.elapsed() >= 15000) {
+            proc.kill();
+            proc.waitForFinished();
+            checkInterrupted();
+            throw AdbError(KR("ADB 서버 시작 시간이 초과되었습니다."));
+        }
+    }
+    if (proc.error() == QProcess::FailedToStart || proc.exitCode() != 0)
+        throw AdbError(KR("ADB 서버를 시작하지 못했습니다."));
     QMutexLocker lock(&mutex_);
     serverStarted_ = true;
 }
@@ -323,58 +374,82 @@ QStringList AdbBackend::listDevices() {
     return out;
 }
 
-QString AdbBackend::connectDevice(const QString& endpointIn) {
-    const QString endpoint = endpointIn.trimmed();
-    if (endpoint.isEmpty()) throw AdbError(KR("연결할 ADB 디바이스/endpoint를 입력하세요."));
+quintptr AdbBackend::playerWindow() const {
+    QMutexLocker lock(&mutex_);
+    return targetHwnd_;
+}
 
-    auto isTcpEndpoint = [](const QString& ep) {
-        if (!ep.contains(QLatin1Char(':')) || ep.startsWith(QLatin1String("emulator-"))) return false;
-        bool ok = false;
-        ep.mid(ep.lastIndexOf(QLatin1Char(':')) + 1).toInt(&ok);
-        return ok;
-    };
-
-    // 이전 연결 정보 및 캐시(PID/HWND/시리얼) 초기화
-    QString prevSerial;
-    {
-        QMutexLocker lock(&mutex_);
-        prevSerial = serial_;
-        serial_.clear();
-        targetProcessName_.clear();
-        targetPid_ = 0;
-        targetWindowTitle_.clear();
-        targetHwnd_ = 0;
+QString AdbBackend::autoConnect() {
+    disconnectDevice();
+    const QStringList online = listDevices();
+    QStringList candidates;
+    for (const QString& address : online + activeEndpoints("auto") + suggestedEndpoints("auto")) {
+        if (address.startsWith("emulator-") || address.startsWith("127.0.0.1:") || address.startsWith("localhost:"))
+            candidates.append(address);
     }
-    if (!prevSerial.isEmpty() && isTcpEndpoint(prevSerial)) {
-        try { hostQuery(QStringLiteral("host:disconnect:") + prevSerial); } catch (const AdbError&) {}
-    }
-
-    // 같은 포트로 다른 앱플레이어에 재연결할 때 stale/offline 세션 제거 후 연결
-    if (isTcpEndpoint(endpoint)) {
-        if (endpoint != prevSerial) {
-            try { hostQuery(QStringLiteral("host:disconnect:") + endpoint); } catch (const AdbError&) {}
+    candidates.removeDuplicates();
+    for (const QString& address : candidates) {
+        checkInterrupted();
+        try {
+            return online.contains(address) ? useDevice(address) : connectDevice(address);
+        } catch (const AdbError&) {
+            disconnectDevice();
+            checkInterrupted();
         }
-        hostQuery(QStringLiteral("host:connect:") + endpoint);
     }
+    throw AdbError(KR("화면 캡처가 가능한 앱플레이어를 찾지 못했습니다. 앱플레이어의 ADB 설정을 확인하세요."));
+}
 
-    const QStringList devices = listDevices();
-    if (!devices.contains(endpoint)) throw AdbError(KR("ADB 디바이스 연결 실패: ") + endpoint);
+QString AdbBackend::connectDevice(const QString& endpointIn) {
+    disconnectDevice();
+    QString endpoint = endpointIn.trimmed();
+    if (endpoint.isEmpty()) throw AdbError(KR("연결할 디바이스 주소를 입력하세요."));
+    const QStringList online = listDevices();
+    if (online.contains(endpoint)) return useDevice(endpoint);
 
+    // ADB에 등록된 시리얼과 로컬 TCP 주소는 같은 인스턴스를 가리킬 수 있다.
+    if (endpoint.startsWith("localhost:", Qt::CaseInsensitive)) endpoint.replace(0, 9, "127.0.0.1");
+    if (endpoint.startsWith("emulator-") && endpoint.mid(9).toUShort() > 0)
+        endpoint = QStringLiteral("127.0.0.1:%1").arg(endpoint.mid(9).toInt() + 1);
+    if (endpoint.toUShort() > 0) endpoint.prepend("127.0.0.1:");
+    const bool local = endpoint.startsWith("127.0.0.1:");
+    const int port = endpoint.section(':', -1).toUShort();
+    const QString alias = QStringLiteral("emulator-%1").arg(port - 1);
+    const QString localhost = QStringLiteral("localhost:%1").arg(port);
+    auto resolve = [&](const QStringList& devices) -> QString {
+        if (devices.contains(endpoint)) return endpoint;
+        if (local && devices.contains(localhost)) return localhost;
+        if (local && devices.contains(alias)) return alias;
+        return {};
+    };
+    if (const auto serial = resolve(online); !serial.isEmpty()) return useDevice(serial);
+    if (!port || !endpoint.contains(':')) throw AdbError(KR("ADB 디바이스를 찾지 못했습니다: ") + endpoint);
+
+    // 다른 인스턴스가 사용하는 ADB 세션은 끊지 않는다.
+    const QString reply = QString::fromUtf8(hostQuery("host:connect:" + endpoint)).trimmed();
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        checkInterrupted();
+        if (const auto serial = resolve(listDevices()); !serial.isEmpty()) return useDevice(serial);
+        if (!reply.contains("connected to", Qt::CaseInsensitive)) break;
+        QThread::msleep(100);
+    }
+    throw AdbError(KR("ADB 디바이스 연결 실패: ") + endpoint + "\n" + reply);
+}
+
+QString AdbBackend::useDevice(const QString& serial) {
     {
         QMutexLocker lock(&mutex_);
-        serial_ = endpoint;
+        serial_ = serial;
     }
-
-    // 실제 화면 캡처가 가능한지 즉시 검증
+    captureMode_ = CaptureMode::ProbePng;
     try {
         screencap();
-    } catch (const AdbError& exc) {
+        detectPlayerProcess(serial);
+    } catch (...) {
         disconnectDevice();
-        throw AdbError(KR("연결은 감지되었지만 화면 캡처에 실패했습니다.\n") + exc.message);
+        throw;
     }
-
-    detectPlayerProcess(endpoint);
-    return endpoint;
+    return serial;
 }
 
 void AdbBackend::disconnectDevice() {
@@ -412,10 +487,29 @@ QString AdbBackend::targetWindowTitle() const {
 }
 
 cv::Mat AdbBackend::screencap() {
-    const QByteArray raw = deviceExec(QStringLiteral("exec"), QStringLiteral("screencap -p"), 15000);
+    // 연결 검증과 다음 캡처에서 전송 및 디코딩 시간을 비교한다.
+    QElapsedTimer timer;
+    timer.start();
+    if (captureMode_ == CaptureMode::Raw || captureMode_ == CaptureMode::ProbeRaw) {
+        try {
+            cv::Mat frame = decodeRaw(deviceExec(QStringLiteral("exec"), QStringLiteral("screencap"), 15000));
+            if (!frame.empty()) {
+                if (captureMode_ == CaptureMode::ProbeRaw)
+                    captureMode_ = timer.nsecsElapsed() < pngTimeNs_ ? CaptureMode::Raw : CaptureMode::Png;
+                return frame;
+            }
+        } catch (const AdbError&) {
+            checkInterrupted();
+        }
+        captureMode_ = CaptureMode::Png;
+    }
+    QByteArray raw = deviceExec(QStringLiteral("exec"), QStringLiteral("screencap -p"), 15000);
     if (raw.isEmpty()) throw AdbError(KR("화면 캡처 데이터를 받지 못했습니다."));
-    std::vector<uchar> buf(raw.begin(), raw.end());
-    cv::Mat image = cv::imdecode(buf, cv::IMREAD_COLOR);
+    cv::Mat image = cv::imdecode(cv::Mat(1, int(raw.size()), CV_8U, raw.data()), cv::IMREAD_COLOR);
+    if (captureMode_ == CaptureMode::ProbePng) {
+        pngTimeNs_ = timer.nsecsElapsed();
+        captureMode_ = CaptureMode::ProbeRaw;
+    }
     if (image.empty()) throw AdbError(KR("화면 캡처 디코딩에 실패했습니다."));
     return image;
 }
@@ -563,9 +657,8 @@ namespace {
         return map;
     }
 
-    QList<DWORD> findPidsByPort(int port) {
-        QList<DWORD> pids;
-        if (port <= 0) return pids;
+    QMap<int, DWORD> listeningPorts() {
+        QMap<int, DWORD> pids;
         using GetExtTcpTableFn = DWORD(WINAPI*)(PVOID, PDWORD, BOOL, ULONG, TCP_TABLE_CLASS, ULONG);
         HMODULE mod = LoadLibraryW(L"iphlpapi.dll");
         if (!mod) return pids;
@@ -583,10 +676,9 @@ namespace {
                 for (DWORD i = 0; i < table->dwNumEntries; ++i) {
                     const auto& row = table->table[i];
                     const int localPort = ntohs(static_cast<u_short>(row.dwLocalPort));
-                    if (localPort == port && row.dwOwningPid != 0 && !pids.contains(row.dwOwningPid)) {
-                        if (row.dwState == MIB_TCP_STATE_LISTEN) pids.prepend(row.dwOwningPid);
-                        else pids.append(row.dwOwningPid);
-                    }
+                    if (row.dwState == MIB_TCP_STATE_LISTEN && row.dwOwningPid &&
+                        (row.dwLocalAddr == 0 || ntohl(row.dwLocalAddr) == INADDR_LOOPBACK))
+                        pids.insert(localPort, row.dwOwningPid);
                 }
             }
         }
@@ -714,6 +806,46 @@ namespace {
 } // namespace
 #endif
 
+QStringList AdbBackend::activeEndpoints(const QString& key) {
+    QStringList result;
+    if (key == "custom") return result;
+#ifdef Q_OS_WIN
+    const auto ports = listeningPorts();
+    const auto processes = snapshotProcesses();
+    QSet<int> blueStacksPorts;
+    if (key == "auto" || key == "bluestacks") {
+        // 설치 경로가 기본값이 아닌 경우에도 각 인스턴스의 ADB 포트를 읽는다.
+        QSettings registry(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\BlueStacks_nxt"), QSettings::NativeFormat);
+        const QString engine = registry.value("DataDir").toString();
+        QDir root(QDir::cleanPath(engine));
+        if (engine.isEmpty()) root = QDir(qEnvironmentVariable("ProgramData") + "/BlueStacks_nxt");
+        else if (root.dirName().compare("Engine", Qt::CaseInsensitive) == 0) root.cdUp();
+        QFile conf(root.filePath("bluestacks.conf"));
+        if (conf.open(QIODevice::ReadOnly)) {
+            while (!conf.atEnd()) {
+                const auto line = conf.readLine().trimmed();
+                const int eq = line.indexOf('=');
+                if (eq > 0 && line.startsWith("bst.instance.") && line.left(eq).endsWith(".adb_port"))
+                    blueStacksPorts.insert(line.mid(eq + 1).replace("\"", "").toInt());
+            }
+        }
+    }
+    for (auto it = ports.cbegin(); it != ports.cend(); ++it) {
+        const int port = it.key();
+        const QString name = processes.value(it.value()).exeName.toLower();
+        if (key != "auto" && !playerProcessNames(key).contains(name, Qt::CaseInsensitive) &&
+            !(key == "bluestacks" && blueStacksPorts.contains(port))) continue;
+        const bool known = blueStacksPorts.contains(port) ||
+            ((name == "hd-player.exe" || name == "dnplayer.exe") && port >= 5555 && port < 6000 && port % 2) ||
+            (name.startsWith("mumu") && port >= 16384 && port < 20000 && (port - 16384) % 32 == 0) ||
+            (name == "nox.exe" && port >= 62001 && port < 63000) ||
+            (name == "memu.exe" && port >= 21503 && port < 22000 && (port - 21503) % 10 == 0);
+        if (known) result << QStringLiteral("127.0.0.1:%1").arg(port);
+    }
+#endif
+    return result;
+}
+
 bool AdbBackend::detectPlayerProcess(const QString& endpoint) {
 #ifdef Q_OS_WIN
     QString ep = endpoint.trimmed();
@@ -727,14 +859,13 @@ bool AdbBackend::detectPlayerProcess(const QString& endpoint) {
     // 1. 연결된 ADB 포트로부터 실제 프로세스(PID) 및 상위 프로세스 체인의 창 탐색
     const int port = parseEndpointPort(ep);
     if (port > 0) {
-        const QList<DWORD> portPids = findPidsByPort(port);
-        for (DWORD p : portPids) {
+        const DWORD p = listeningPorts().value(port);
+        if (p != 0) {
             // 직접 창이 있는지 확인
             foundHwnd = findLargestWindowForPids(QSet<DWORD>{p});
-            if (foundHwnd) break;
             // 백엔드(Headless/VM) 프로세스일 수 있으므로 부모 체인으로 올라가며 창 탐색
             DWORD cur = p;
-            for (int depth = 0; depth < 6 && procs.contains(cur); ++depth) {
+            for (int depth = 0; !foundHwnd && depth < 6 && procs.contains(cur); ++depth) {
                 const DWORD parent = procs.value(cur).parentPid;
                 if (parent == 0 || parent == cur || !procs.contains(parent)) break;
                 const QString pExe = procs.value(parent).exeName.toLower();
@@ -746,7 +877,6 @@ bool AdbBackend::detectPlayerProcess(const QString& endpoint) {
                 if (foundHwnd) break;
                 cur = parent;
             }
-            if (foundHwnd) break;
         }
     }
 
@@ -823,7 +953,10 @@ bool AdbBackend::sendHostKeyInput(int androidKeycode, bool ctrl, bool alt, bool 
     DWORD lastErr = 0;
     auto press = [&](WORD key, int delayMs) {
         if (!sendScanKeyInput(key, false)) { ok = false; lastErr = GetLastError(); }
-        Sleep(delayMs);
+        while (delayMs > 0 && !QThread::currentThread()->isInterruptionRequested()) {
+            Sleep(qMin(30, delayMs));
+            delayMs -= 30;
+        }
     };
     auto release = [&](WORD key, int delayMs) {
         if (!sendScanKeyInput(key, true)) { ok = false; lastErr = GetLastError(); }
