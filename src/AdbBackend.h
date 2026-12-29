@@ -49,6 +49,8 @@ public:
     bool detectPlayerProcess(const QString& endpoint = QString());
 
     cv::Mat screencap();
+    QByteArray displayState();
+    static int androidKeyForVirtualKey(int vk);
     void tap(int x, int y);
     void hold(int x, int y, int durationMs);
     void swipe(int x1, int y1, int x2, int y2, int durationMs = 300);

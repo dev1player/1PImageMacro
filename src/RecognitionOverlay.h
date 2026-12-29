@@ -3,6 +3,7 @@
 #include <QWidget>
 
 class AdbBackend;
+QRect playerViewport(quintptr window, QSize resolution);
 
 class RecognitionOverlay final : public QWidget {
 public:

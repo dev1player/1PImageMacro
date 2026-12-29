@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "Common.h"
+#include "MacroRecorder.h"
 #include "ImageIO.h"
 #include "RecognitionOverlay.h"
 #include "Theme.h"
@@ -224,6 +225,7 @@ void MainWindow::setMiniMode(bool mini) {
     ui_->rootLayout->setSpacing(mini ? 0 : 5);
     bodySplitter_->setVisible(!mini);
     captureBtn_->setVisible(!mini);
+    ui_->recordButton->setVisible(!mini);
     pauseBtn_->setVisible(!mini);
     ui_->restoreButton->setVisible(mini);
     ui_->runStatus->setVisible(!mini);
@@ -241,6 +243,7 @@ void MainWindow::connectSignals() {
     connect(pauseBtn_, &QPushButton::clicked, this, &MainWindow::togglePause);
     connect(stopBtn_, &QPushButton::clicked, this, &MainWindow::stopMacro);
     connect(captureBtn_, &QPushButton::clicked, this, [this] { captureIntoList(sequenceList_); });
+    connect(ui_->recordButton, &QPushButton::clicked, this, &MainWindow::toggleRecording);
     connect(newBtn_, &QPushButton::clicked, this, &MainWindow::newMacro);
     connect(saveBtn_, &QPushButton::clicked, this, [this] { saveProject(false); });
     connect(loadBtn_, &QPushButton::clicked, this, &MainWindow::loadProject);
@@ -1410,8 +1413,110 @@ void MainWindow::applyActionOrder() {
 }
 
 // ================================================================ 실행
+void MainWindow::toggleRecording() {
+    if (recorder_) { finishRecording(); return; }
+    if (engine_ || !ensureProjectFolder()) return;
+    if (!backend_.hasDevice() && !establishConnection()) return;
+    flushPendingPropertySave();
+    QSize resolution;
+    try {
+        if (!runAdbTask(this, KR("기록 준비 중…"), [&] {
+            const auto screen = backend_.screencap();
+            resolution = QSize(screen.cols, screen.rows);
+            backend_.detectPlayerProcess();
+        })) return;
+    } catch (const std::exception& exc) {
+        QMessageBox::warning(this, KR("매크로 기록"), exceptionText(exc));
+        return;
+    }
+
+    recordNumber_ = 0;
+    for (auto* list : {sequenceList_, alwaysList_})
+        for (const auto& name : list->macroNames() + list->folderNames())
+            recordNumber_ = qMax(recordNumber_, qint64(name.toInt()));
+    recordedItem_ = nullptr;
+    recordingError_.clear();
+    recorder_ = std::make_unique<MacroRecorder>(backend_, resolution);
+    auto* session = recorder_.get();
+    connect(session, &MacroRecorder::status, this, [this](const QString& message) {
+        ui_->runStatus->showMessage(message);
+    });
+    connect(session, &MacroRecorder::failed, this, [this, guard = QPointer<MacroRecorder>(session)](const QString& message) {
+        if (!guard) return;
+        finishRecording();
+        QMessageBox::warning(this, KR("기록 종료"), message);
+    }, Qt::QueuedConnection);
+    connect(session, &MacroRecorder::recorded, this, &MainWindow::appendRecording);
+    if (!session->start()) {
+        recorder_.reset();
+        QMessageBox::warning(this, KR("매크로 기록"), KR("앱플레이어 창 또는 입력 장치를 확인하세요. 최소 해상도는 100×100입니다."));
+        return;
+    }
+    for (auto* button : {newBtn_, loadBtn_, saveBtn_, connectBtn_, playerSettingsBtn_, captureBtn_,
+                         startBtn_, ui_->miniButton}) button->setEnabled(false);
+    bodySplitter_->setEnabled(false);
+    actionPasteShortcut_->setEnabled(false);
+    ui_->recordButton->setText(KR("■ 기록 종료"));
+    ui_->recordButton->setStyleSheet(KR("background-color: #b42336; color: white;"));
+}
+
+void MainWindow::appendRecording(MacroAction action, int wait, const QImage& image, QRect roi, QSize resolution) {
+    if (!recordingError_.isEmpty()) return;
+    const bool create = !recordedItem_ || !image.isNull();
+    MacroItem item;
+    if (create) {
+        item.name = QString::number(++recordNumber_);
+        if (image.isNull()) {
+            item.itemType = KR("empty");
+        } else {
+            item.roi = roi;
+            item.imagePath = uniquePathInProject(item.name + KR(".png"));
+            QSaveFile file(item.imagePath);
+            if (!file.open(QIODevice::WriteOnly) || !image.save(&file, "PNG") || !file.commit()) {
+                recordingError_ = KR("기록 이미지 저장 실패: ") + item.imagePath;
+                QTimer::singleShot(0, recorder_.get(), [this] { finishRecording(); });
+                return;
+            }
+            localImages_.insert(item.imagePath);
+        }
+    }
+    if (recordedItem_) {
+        auto previous = MacroTreeWidget::itemMacro(recordedItem_);
+        previous.actions.last().params.insert(KR("duration_ms"), wait);
+        if (create) sequenceList_->updateMacro(recordedItem_, previous);
+        else item = previous;
+    }
+    item.actions.append(action);
+    item.actions.append(MacroAction(KR("wait"), {{"duration_ms",200}}));
+    if (create) {
+        if (!image.isNull()) projectResolution_ = resolution;
+        recordedItem_ = sequenceList_->addMacro(item);
+        sequenceList_->scrollToItem(recordedItem_);
+    } else {
+        sequenceList_->updateMacro(recordedItem_, item);
+        renderActions(item.actions);
+    }
+    markDirty();
+}
+
+void MainWindow::finishRecording() {
+    if (!recorder_) return;
+    recorder_->stop();
+    recorder_.reset();
+    ui_->recordButton->setText(KR("● 매크로 기록"));
+    ui_->recordButton->setStyleSheet({});
+    ui_->miniButton->setEnabled(true);
+    onEngineState(KR("stopped"));
+    ui_->runStatus->showMessage(KR("기록 종료"), 3000);
+    if (recordedItem_) {
+        recordedItem_ = nullptr;
+        saveProject(true);
+    }
+    if (!recordingError_.isEmpty()) QMessageBox::warning(this, KR("기록 종료"), recordingError_);
+}
+
 void MainWindow::startMacro() {
-    if (engine_) return;
+    if (engine_ || recorder_) return;
     if (!backend_.hasDevice() && !establishConnection()) return;
 
     const MacroProject project = buildProject();
@@ -1497,6 +1602,7 @@ void MainWindow::onEngineState(const QString& state) {
     for (auto* button : {newBtn_, loadBtn_, saveBtn_, connectBtn_, playerSettingsBtn_, captureBtn_})
         button->setEnabled(!running);
     startBtn_->setEnabled(!running);
+    ui_->recordButton->setEnabled(!running);
     pauseBtn_->setEnabled(running);
     stopBtn_->setEnabled(running);
     if (state == QLatin1String("stopped")) pauseBtn_->setText(KR("Ⅱ 일시정지"));
@@ -1524,7 +1630,21 @@ void MainWindow::showHelp() {
     QString text = QString::fromUtf8(f.readAll());
     if (text.startsWith(QChar(0xFEFF))) text.remove(0, 1);
     text = text.trimmed();
-    QMessageBox::information(this, KR("사용법"), text.isEmpty() ? KR("사용법 내용이 비어 있습니다.") : text);
+    QDialog dialog(this);
+    dialog.setWindowTitle(KR("사용법"));
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* guide = new QTextEdit(&dialog);
+    guide->setReadOnly(true);
+    guide->setPlainText(text);
+    guide->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    guide->document()->setDocumentMargin(14);
+    layout->addWidget(guide);
+    auto* close = new QPushButton(KR("닫기"), &dialog);
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    layout->addWidget(close, 0, Qt::AlignRight);
+    dialog.setMaximumSize(size() * 0.9);
+    dialog.resize((size() * 0.8).boundedTo(QSize(680, 600)));
+    dialog.exec();
 }
 
 void MainWindow::writeLog(const QString& text) {
@@ -1548,6 +1668,7 @@ void MainWindow::markDirty() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    if (recorder_) finishRecording();
     if (engine_) {
         closing_ = true;
         stopMacro();

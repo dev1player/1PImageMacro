@@ -15,6 +15,8 @@
 #include <QSplitter>
 #include <QTimer>
 #include <optional>
+#include <memory>
+class MacroRecorder;
 
 #include "ActionListWidget.h"
 #include "AdbBackend.h"
@@ -123,6 +125,13 @@ private:
     void applyActionOrder();
 
     // ----- 실행 -----
+    void toggleRecording();
+    void appendRecording(MacroAction action, int wait, const QImage& image, QRect roi, QSize resolution);
+    qint64 recordNumber_ = 0;
+    void finishRecording();
+    std::unique_ptr<MacroRecorder> recorder_;
+    QTreeWidgetItem* recordedItem_ = nullptr;
+    QString recordingError_;
     void startMacro();
     void togglePause();
     void stopMacro();

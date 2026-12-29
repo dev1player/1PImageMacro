@@ -68,6 +68,7 @@ add_executable(ImageMacro WIN32
     src/ImageIO.cpp
     src/AdbBackend.cpp
     src/Engine.cpp
+    src/MacroRecorder.cpp
     src/RecognitionOverlay.cpp
     src/Theme.cpp
     src/ActionListWidget.cpp
@@ -78,6 +79,7 @@ add_executable(ImageMacro WIN32
     resources.qrc
 )
 if(WIN32)
+    target_link_libraries(ImageMacro PRIVATE gdi32 user32)
     target_sources(ImageMacro PRIVATE 
         resources/app_icon.rc
     )

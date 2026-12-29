@@ -806,6 +806,19 @@ namespace {
 } // namespace
 #endif
 
+int AdbBackend::androidKeyForVirtualKey(int vk) {
+#ifdef Q_OS_WIN
+    for (int code = 1; code <= 160; ++code)
+        if (vk && androidKeyToVk(code) == vk) return code;
+#endif
+    return 0;
+}
+
+QByteArray AdbBackend::displayState() {
+    return deviceExec(QStringLiteral("shell"),
+        QStringLiteral("wm size; dumpsys input | grep -m 1 SurfaceOrientation"), 3000).trimmed();
+}
+
 QStringList AdbBackend::activeEndpoints(const QString& key) {
     QStringList result;
     if (key == "custom") return result;

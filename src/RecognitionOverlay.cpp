@@ -29,6 +29,18 @@ BOOL CALLBACK findViewport(HWND child, LPARAM param) {
     return TRUE;
 }
 }
+
+QRect playerViewport(quintptr window, QSize resolution) {
+    const HWND player = reinterpret_cast<HWND>(window);
+    Viewport view{clientBounds(player), resolution, {}};
+    if (view.client.isEmpty()) return {};
+    EnumChildWindows(player, findViewport, reinterpret_cast<LPARAM>(&view));
+    if (view.best.isEmpty()) {
+        view.best.setSize(resolution.scaled(view.client.size(), Qt::KeepAspectRatio));
+        view.best.moveCenter(view.client.center());
+    }
+    return view.best;
+}
 #endif
 
 RecognitionOverlay::RecognitionOverlay(AdbBackend* backend)
@@ -64,21 +76,16 @@ void RecognitionOverlay::followWindow() {
         hide();
         return;
     }
-    Viewport view{clientBounds(player), resolution_, {}};
-    if (view.client.isEmpty()) { hide(); return; }
-    EnumChildWindows(player, findViewport, reinterpret_cast<LPARAM>(&view));
-    if (view.best.isEmpty()) {
-        view.best.setSize(resolution_.scaled(view.client.size(), Qt::KeepAspectRatio));
-        view.best.moveCenter(view.client.center());
-    }
+    const QRect viewport = playerViewport(backend_->playerWindow(), resolution_);
+    if (viewport.isEmpty()) { hide(); return; }
     const HWND overlay = reinterpret_cast<HWND>(winId());
     if (!isVisible()) show();
     // 앱플레이어 바로 위에만 그려 다른 프로그램을 가리지 않는다.
     HWND above = GetWindow(player, GW_HWNDPREV);
     const bool aligned = above == overlay;
-    if (aligned && clientBounds(overlay) == view.best) return;
-    SetWindowPos(overlay, aligned ? nullptr : above, view.best.x(), view.best.y(),
-                 view.best.width(), view.best.height(), SWP_NOACTIVATE | (aligned ? SWP_NOZORDER : 0));
+    if (aligned && clientBounds(overlay) == viewport) return;
+    SetWindowPos(overlay, aligned ? nullptr : above, viewport.x(), viewport.y(),
+                 viewport.width(), viewport.height(), SWP_NOACTIVATE | (aligned ? SWP_NOZORDER : 0));
 #endif
 }
 
