@@ -24,6 +24,7 @@ class MacroRecorder;
 #include "Engine.h"
 #include "MacroTreeWidget.h"
 #include "Models.h"
+#include "SettingsDialog.h"
 
 namespace Ui {
 class MainWindow;
@@ -60,6 +61,10 @@ private:
 
     // ----- 설정 / 장치 -----
     void loadAppSettings();
+    void loadShortcuts();
+    void saveShortcuts();
+    void applyShortcuts();
+    void showSettings();
     void updateConnectButtonState(bool connected);
     void showPlayerAdbSettings();
     QString selectedPlayerKey() const;
@@ -185,4 +190,6 @@ private:
     QPushButton *roiInputBtn_, *roiSelectBtn_, *targetAddBtn_;
     QComboBox* targetSearchCombo_;
     QShortcut* actionPasteShortcut_ = nullptr;
+    QList<ShortcutEntry> shortcuts_;
+    QList<QShortcut*> activeShortcuts_;
 };

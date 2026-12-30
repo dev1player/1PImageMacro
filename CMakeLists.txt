@@ -74,6 +74,7 @@ add_executable(ImageMacro WIN32
     src/ActionListWidget.cpp
     src/MacroTreeWidget.cpp
     src/Dialogs.cpp
+    src/SettingsDialog.cpp
     src/MainWindow.cpp
     src/MainWindow.ui
     resources.qrc

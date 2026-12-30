@@ -155,6 +155,7 @@ void MainWindow::buildUi() {
     ui_->bottomActionLayout->setStretchFactor(ui_->runStatus, 1);
     connect(ui_->miniButton, &QPushButton::clicked, this, [this] { setMiniMode(true); });
     connect(ui_->restoreButton, &QPushButton::clicked, this, [this] { setMiniMode(false); });
+    connect(ui_->settingsButton, &QPushButton::clicked, this, &MainWindow::showSettings);
     connect(ui_->repeatSpin, &QSpinBox::valueChanged, this, &MainWindow::markDirty);
 
     // ----- 리스트 종류 / 이름 중복 검사 -----
@@ -199,6 +200,8 @@ void MainWindow::buildUi() {
     actionPasteShortcut_->setContext(Qt::WindowShortcut);
 
     connectSignals();
+    loadShortcuts();
+    applyShortcuts();
     pauseBtn_->setEnabled(false);
     stopBtn_->setEnabled(false);
     updateAfterRunControls();
@@ -1665,6 +1668,73 @@ void MainWindow::markSaved() {
 void MainWindow::markDirty() {
     dirty_ = true;
     if (!windowTitle().endsWith(QLatin1String(" *"))) setWindowTitle(windowTitle() + QStringLiteral(" *"));
+}
+
+void MainWindow::loadShortcuts() {
+    shortcuts_ = defaultShortcuts();
+    settings_.beginGroup(QStringLiteral("shortcuts"));
+    for (auto& sc : shortcuts_) {
+        const QString k1Key = sc.id + QStringLiteral("_1");
+        const QString k2Key = sc.id + QStringLiteral("_2");
+        if (settings_.contains(k1Key)) {
+            sc.key1 = QKeySequence::fromString(settings_.value(k1Key).toString(), QKeySequence::PortableText);
+        }
+        if (settings_.contains(k2Key)) {
+            sc.key2 = QKeySequence::fromString(settings_.value(k2Key).toString(), QKeySequence::PortableText);
+        }
+    }
+    settings_.endGroup();
+}
+
+void MainWindow::saveShortcuts() {
+    settings_.beginGroup(QStringLiteral("shortcuts"));
+    for (const auto& sc : shortcuts_) {
+        settings_.setValue(sc.id + QStringLiteral("_1"), sc.key1.toString(QKeySequence::PortableText));
+        settings_.setValue(sc.id + QStringLiteral("_2"), sc.key2.toString(QKeySequence::PortableText));
+    }
+    settings_.endGroup();
+    settings_.sync();
+}
+
+void MainWindow::applyShortcuts() {
+    qDeleteAll(activeShortcuts_);
+    activeShortcuts_.clear();
+
+    auto bind = [this](const QKeySequence& seq, const std::function<void()>& handler) {
+        if (seq.isEmpty()) return;
+        auto* sc = new QShortcut(seq, this);
+        sc->setContext(Qt::WindowShortcut);
+        connect(sc, &QShortcut::activated, this, handler);
+        activeShortcuts_.append(sc);
+    };
+
+    for (const auto& entry : shortcuts_) {
+        std::function<void()> handler;
+        if (entry.id == QLatin1String("start")) {
+            handler = [this] { if (!engine_ && !recorder_) startMacro(); };
+        } else if (entry.id == QLatin1String("pause")) {
+            handler = [this] { if (engine_) togglePause(); };
+        } else if (entry.id == QLatin1String("stop")) {
+            handler = [this] { if (engine_) stopMacro(); };
+        } else if (entry.id == QLatin1String("capture")) {
+            handler = [this] { if (!engine_ && !recorder_) captureIntoList(sequenceList_); };
+        } else if (entry.id == QLatin1String("record")) {
+            handler = [this] { if (!engine_) toggleRecording(); };
+        } else {
+            continue;
+        }
+        bind(entry.key1, handler);
+        bind(entry.key2, handler);
+    }
+}
+
+void MainWindow::showSettings() {
+    SettingsDialog dlg(shortcuts_, this);
+    if (dlg.exec() == QDialog::Accepted) {
+        shortcuts_ = dlg.shortcuts();
+        saveShortcuts();
+        applyShortcuts();
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
