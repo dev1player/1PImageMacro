@@ -144,6 +144,8 @@ if(WIN32)
                 "$<TARGET_FILE_DIR:ImageMacro>/LICENSES"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_opencv_copyright}"
                 "$<TARGET_FILE_DIR:ImageMacro>/LICENSES/OpenCV-copyright.txt"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+                "$<TARGET_FILE_DIR:ImageMacro>/LICENSE"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
                 "$<TARGET_FILE_DIR:ImageMacro>/THIRD_PARTY_NOTICES.md"
         COMMENT "Copying third-party license notices")
